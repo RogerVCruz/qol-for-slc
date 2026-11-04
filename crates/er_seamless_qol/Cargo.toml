@@ -1,0 +1,18 @@
+[package]
+name = "er_seamless_qol"
+description = "Quality-of-life overlay for Elden Ring Seamless Co-op"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "er_seamless_qol"
+crate-type = ["cdylib"]
+
+[dependencies]
+hudhook = { version = "0.9.3", default-features = false, features = ["dx12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.0"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }

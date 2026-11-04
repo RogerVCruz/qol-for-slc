@@ -1,0 +1,16 @@
+# Build output
+/target/
+
+# Packages for friends (can contain a personal ersc_settings.ini with a co-op password)
+/dist/
+
+# Local-only files (never published)
+/PROMPT.md
+/docs/local/
+/crates/dinput8_loader/src/version_gate.rs
+
+# Runtime files, if a game folder is ever copied here
+*.log
+update_status.txt
+*.dll.bak
+*.dll.new

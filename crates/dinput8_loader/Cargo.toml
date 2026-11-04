@@ -1,0 +1,14 @@
+[package]
+name = "dinput8_loader"
+description = "dinput8.dll proxy that keeps SeamlessQoL\\er_seamless_qol.dll up to date (signed updates) and loads it into Elden Ring"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# Output file is dinput8.dll.
+name = "dinput8"
+crate-type = ["cdylib"]
+
+[dependencies]

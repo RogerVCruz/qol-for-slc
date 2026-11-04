@@ -1,0 +1,179 @@
+# Seamless Co-op QoL
+
+An in-game overlay for Elden Ring **Seamless Co-op** that adds co-op quality-of-life helpers: friend markers with distance, a party HUD and teleport to a friend. Every feature lives in one menu with a built-in, searchable guide.
+
+> **Status: early (v0.1.0).** The menu, settings, guide and friend markers work, tested solo and with a friend. The party HUD and teleport to a nearby friend are new and not tested with a friend yet.
+
+<!-- GUIDE:BEGIN -->
+## About and safety
+
+> **Seamless Co-op only.** This mod is made for Elden Ring started through Seamless Co-op (ersc_launcher.exe), which runs the game without Easy Anti-Cheat and away from the official servers. Never use it with official online play: running modified files there can get your account flagged or banned.
+
+- The mod adds cooperative quality-of-life helpers only. It does not give anyone an advantage over other players.
+- Each player who wants the overlay installs it on their own PC.
+- It locates game data by scanning for byte patterns, so a game update can break it until the mod is updated.
+
+## Getting started
+
+### Welcome
+This overlay adds co-op helpers to Seamless Co-op. This short guide shows where everything is. You can skip it now and replay it at any time from the Guide tab.
+
+### Open the menu
+Press **F8** to open or close the menu. While the menu is open, a mouse cursor is shown so you can click the options, and your mouse and keyboard stop controlling the game until you close the menu. A gamepad still controls the game.
+
+### The tabs
+- **Party**: a small HUD with your party members' HP and FP.
+- **Teleport**: jump next to a friend who is near you.
+- **Indicators**: markers that show where your friends are and how far away they are.
+- **Settings**: menu hotkey, corner hint, text size, save and reset.
+- **Guide**: this guide, with search, hotkeys and troubleshooting.
+
+### Your settings are saved
+Changes are saved to **er_seamless_qol.toml** next to the mod's DLL when you close the menu, or right away when you press **Save** in the Settings tab. Hover over any **(?)** to see what an option does.
+
+### Replay this guide
+Open the **Guide** tab and press **Replay walkthrough** to see these steps again. Use the search box there to find a topic quickly.
+
+## Hotkeys
+
+- **F8**: open or close the menu. You can pick another key in Settings, under Menu hotkey.
+- Inside the menu, the mouse works as usual. Text fields such as the guide search take keyboard input while they are selected.
+
+## Menu tabs
+
+### Party
+A small panel in a screen corner (top right by default) lists your party members with an HP bar, an FP bar and their distance. A member at 0 HP is marked **DOWN** in red. The panel is click-through, so it never blocks the game.
+- **Show party HUD**: turns the panel on or off.
+- **Include myself**: also lists your own character.
+- **Show FP bars**: the blue bar under each HP bar.
+- **Show distance**: how far away each member is, in the units set in the Indicators tab.
+- **HUD corner**: which corner it uses. If the "loaded" hint is in the same corner, the HUD moves out of its way.
+- Only players the game has loaded near you are listed. Status effects and who is in a boss fight are not shown yet.
+
+### Teleport
+Moves you next to a friend the game has loaded near you: in the same region (both in the open world, or both inside the same legacy dungeon) and up to 350 m away. Press **Teleport** beside their name; with **Ask before teleporting** on (the default), confirm with **Yes**.
+- You land beside your friend, on the side you came from.
+- The button is greyed out, with the reason next to it, when: you are down, an invader or other hostile player is in the session, your friend is in another region or more than 350 m away, the game data cannot be read, or you teleported less than 5 seconds ago.
+- Teleport to a friend far away or in another region is not available yet.
+- Get off Torrent first, and do not teleport into a boss arena or past a fog wall.
+
+### Indicators
+Markers over party members with their name and distance, plus arrows at the screen edge when a friend is off-screen or behind you.
+- Markers appear only for players the game has loaded near you. A friend in another area, a legacy dungeon or a different map is not shown.
+- **Show friend markers**: turns the markers on or off.
+- **Marker color**: color of the markers and arrows.
+- **Max range**: friends further away than this get no marker.
+- **Distance units**: meters or feet.
+- **Off-screen arrows**: arrows at the screen edge pointing to friends you cannot see.
+- **Show names**: the player's name above the marker.
+- Seamless Co-op has its own overhead name display (overhead_player_display in ersc_settings.ini). These markers are separate from it.
+- **Diagnostics** (bottom of the tab) shows what the mod reads from the game: your character, the other players it sees and the camera. **Mark my own character** puts a marker over you, to check that markers line up; it should float just above your head. **Map research mode** is a development aid for upcoming world-map features: while it is on, it records how the game's map stores its position and zoom in er_seamless_qol.log. It only reads game memory and is off every time the game starts.
+
+### Settings
+- **Menu hotkey**: the key that opens and closes the menu.
+- **Show corner hint**: the small "loaded" note in a screen corner while the menu is closed.
+- **Corner**: which screen corner the hint uses.
+- **Text size**: size of all overlay text.
+- **Save**, **Reload from file** and **Reset to defaults**.
+- **Check for updates when the game starts**: see Updates below. The installed version and the last check's result are shown under it.
+
+### Guide
+This guide. The search box shows only the sections that contain all the words you type.
+
+## Settings file
+
+- The file is **er_seamless_qol.toml**, in the same folder as **er_seamless_qol.dll**.
+- It is created with default values the first time the mod runs.
+- You can edit it with a text editor while the game is closed. Any entry you leave out takes its default value.
+- If the file has a mistake, the mod uses the defaults, shows the error in the Settings tab and leaves your file alone until you press Save.
+- To start over, press **Reset to defaults** and then **Save**, or delete the file while the game is closed.
+- The log file is **er_seamless_qol.log**, next to the DLL. It is rewritten each time the game starts.
+
+## Updates
+
+- Each time the game starts, dinput8.dll looks for a newer version of the mod in the project's GitHub repository (RogerVCruz/qol-for-slc) and installs it before the mod loads. You never need to replace files by hand for a mod update.
+- It installs a file only if it carries a valid signature from the mod's author and matches the signed size and checksum. It never installs an older version.
+- The previous version is kept as SeamlessQoL\er_seamless_qol.dll.bak.
+- Without internet, or if anything goes wrong, the game starts with the version you already have.
+- Settings > Updates shows the installed version and the result of the last check, and has the switch to turn the check off.
+- After an update, the corner hint says "Updated from version ... to ..." for the first minute.
+
+## Troubleshooting
+
+### The menu does not open
+- Check that er_seamless_qol.log exists next to the DLL. If it does not, the mod was not loaded (see the next entry).
+- If the log exists, look for lines that contain ERROR.
+- Check menu_hotkey in er_seamless_qol.toml in case the key was changed.
+- Click the game window so it has focus, then press the key again.
+
+### There is no log file
+The DLL was not loaded, or its folder cannot be written to. Check the Install section of the README and that the folder is not read-only.
+
+### The game crashes at start
+Remove the mod (see Uninstall in the README) and start the game again to confirm the mod is the cause. When you report the problem, include er_seamless_qol.log.
+
+### The Teleport button is greyed out
+The reason is shown next to it. "Another region" shows both map names (for example m60_42_36_00 is the open world, m10_00_00_00 is Stormveil): you are in different parts of the game and need to travel normally. "More than 350 m" means you should move closer first. "Hostile player" means an invader is in the session; teleport stays off until they leave.
+
+### The party HUD or a marker is missing for a friend
+Only players the game has loaded near you appear. Move closer; a friend in another area or dungeon is not shown. Indicators > Diagnostics lists the players the mod can see.
+
+### Clicks in the menu also move my character
+- Open er_seamless_qol.log and look for "input blocking ready". If it says "input blocking unavailable" instead, the reason follows on the same line; include it when you report the problem.
+- A gamepad is not blocked while the menu is open. Put it down while you use the menu.
+
+### The overlay conflicts with another overlay
+Other programs that draw over DirectX 12 games can conflict with this overlay, for example the Steam overlay, MSI Afterburner / RivaTuner, Discord or ReShade. Turn them off one at a time to find the conflict.
+
+## Known limits
+
+- Friend markers, the party HUD and teleport only see players loaded near you. Markers may be off during cutscenes or special camera modes.
+- Teleport works only to a friend in the same region and up to 350 m away.
+- The party HUD shows FP only when the game provides it; for other players it usually does not.
+- Teleport has not been tested with a friend yet.
+- Tested on eldenring.exe file version 2.4.0.0 with Seamless Co-op 1.9.8, solo and with one friend.
+- While the menu is open, mouse and keyboard input is kept from the game, but a gamepad is not.
+<!-- GUIDE:END -->
+
+## Install
+
+The game loads the mod through a small `dinput8.dll` loader. `eldenring.exe` imports `DINPUT8.dll`, and Windows looks in the game folder first. The loader passes DirectInput through to the real Windows DLL, keeps the mod up to date (see Updates in the guide), then loads it.
+
+You install once; later versions arrive automatically.
+
+1. Close the game.
+2. Copy `dinput8.dll` into the game folder, next to `eldenring.exe`.
+3. Create a folder named `SeamlessQoL` in the game folder and copy `er_seamless_qol.dll` into it (or the one from this repository's `update` folder).
+4. Start the game with `ersc_launcher.exe` as usual. The "loaded" note appears in the top-left corner.
+
+If another mod already uses `dinput8.dll`, the two cannot both be installed this way.
+
+## Uninstall
+
+Delete `dinput8.dll` (and `dinput8_loader.log`) from the game folder, and the `SeamlessQoL` folder. The game then starts exactly as before.
+
+## Build from source
+
+Requirements: Rust stable for `x86_64-pc-windows-msvc`, and Visual Studio 2022 Build Tools with the C++ workload.
+
+```
+cargo build --release
+cargo test
+```
+
+The DLL is written to `target\release\er_seamless_qol.dll`. The C runtime is linked statically, so the DLL does not need the Visual C++ redistributable.
+
+The in-game Guide tab is built from the part of this README between the `GUIDE:BEGIN` and `GUIDE:END` markers. Edit the guide here and rebuild; `cargo test` checks that the required sections are still present.
+
+### Publishing an update (maintainer)
+
+1. Bump `version` under `[workspace.package]` in `Cargo.toml`.
+2. Run `powershell -ExecutionPolicy Bypass -File tools\release.ps1`. It builds, tests, and writes `update\er_seamless_qol.dll` plus `update\manifest.txt` signed with the maintainer's private key.
+3. Commit and push `update\`. Installed copies pick it up at their next game start.
+
+The signing key is created once with `tools\new-signing-key.ps1`. The private half is stored outside the repository (`%USERPROFILE%\.qol-for-slc\signing-key.bin`, protected with Windows DPAPI); its public half is `crates\dinput8_loader\src\update_key.rs`.
+
+## Credits and licenses
+
+- [hudhook](https://github.com/veeenu/hudhook) by Andrea Venuta (MIT): overlay hooking and the DirectX 12 ImGui renderer.
+- [Dear ImGui](https://github.com/ocornut/imgui) by Omar Cornut (MIT) and [imgui-rs](https://github.com/imgui-rs/imgui-rs) (MIT / Apache-2.0).

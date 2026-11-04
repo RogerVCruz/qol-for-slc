@@ -1,0 +1,6 @@
+format=1
+version=0.2.0
+file=er_seamless_qol.dll
+size=1887232
+sha256=2f6ef1e407a9dbd18bb08681047f041628971bbbe34dc8cdfd983b654ea88baf
+signature=aa264a36a07d1e36898384b54c5ccb9125713b16dab8416b5a91b0e9daa45aab903ba1e114fb7ec2158da51f025dbe80d1f2aad0be65bd98a28145bc4ca8c26a

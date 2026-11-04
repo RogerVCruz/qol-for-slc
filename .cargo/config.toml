@@ -1,0 +1,4 @@
+# Link the C runtime statically so the DLL does not depend on vcruntime140.dll.
+# The cc crate (used by hudhook to build MinHook) picks /MT from this flag.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

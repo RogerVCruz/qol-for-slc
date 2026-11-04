@@ -1,0 +1,4 @@
+# The updater verifies update/er_seamless_qol.dll byte for byte.
+*.dll binary
+# Signed text; keep LF so the published bytes never change.
+update/manifest.txt text eol=lf

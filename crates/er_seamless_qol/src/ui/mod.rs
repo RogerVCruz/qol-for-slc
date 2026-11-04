@@ -1,0 +1,318 @@
+//! The overlay: hotkey, menu window, corner hint and walkthrough.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use hudhook::imgui::{Condition, Context, FontConfig, FontSource, Io, Key, Ui};
+use hudhook::{ImguiRenderLoop, MessageFilter, RenderContext};
+use tracing::{error, info, warn};
+
+use crate::game;
+use crate::guide;
+use crate::input_block;
+use crate::paths::Paths;
+use crate::settings::{self, Corner, SettingsStore};
+
+mod indicators;
+mod party_hud;
+mod tabs;
+mod walkthrough;
+mod widgets;
+
+use walkthrough::{Outcome, Walkthrough};
+
+pub const MOD_NAME: &str = "Seamless Co-op QoL";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The font atlas is rasterized large and scaled down, so text stays sharp
+/// at every Text size setting (downscaling looks fine, upscaling blurs).
+const FONT_ATLAS_PX: f32 = 32.0;
+/// Text height at Text size 1.00x.
+const BASE_FONT_PX: f32 = 16.0;
+const STATUS_TIME: Duration = Duration::from_secs(4);
+
+pub struct Overlay {
+    store: SettingsStore,
+    paths: Paths,
+    menu_open: bool,
+    walkthrough: Walkthrough,
+    guide_query: String,
+    status: Option<(String, Instant)>,
+    /// Read by `message_filter(&self)`, which runs on the window-procedure side.
+    capture_input: AtomicBool,
+    /// Set if our UI code panicked; the overlay then stays hidden.
+    disabled: bool,
+    tracker: game::Tracker,
+    snapshot: game::Snapshot,
+    calibration: indicators::Calibration,
+    /// Player waiting for "Teleport to X?" confirmation.
+    teleport_pending: Option<usize>,
+    last_teleport: Option<Instant>,
+    /// Result of the loader's update check, read once at startup.
+    update_status: Option<String>,
+    started: Instant,
+}
+
+impl Overlay {
+    pub fn new(paths: Paths, store: SettingsStore) -> Self {
+        let update_status = std::fs::read_to_string(&paths.update_status).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        if let Some(s) = &update_status {
+            info!("update status from the loader: {s}");
+        }
+        Self {
+            store,
+            paths,
+            menu_open: false,
+            walkthrough: Walkthrough::default(),
+            guide_query: String::new(),
+            status: None,
+            capture_input: AtomicBool::new(false),
+            disabled: false,
+            tracker: game::Tracker::default(),
+            snapshot: game::Snapshot::default(),
+            calibration: indicators::Calibration::default(),
+            teleport_pending: None,
+            last_teleport: None,
+            update_status,
+            started: Instant::now(),
+        }
+    }
+
+    fn do_teleport(&mut self, id: usize) {
+        self.teleport_pending = None;
+        let Some(target) = self.snapshot.others.iter().find(|p| p.id == id).cloned() else {
+            self.set_status("That player is no longer loaded near you.");
+            return;
+        };
+        let now = Instant::now();
+        if let Err(why) = crate::teleport::check(&self.snapshot, &target, self.last_teleport, now) {
+            self.set_status(why.reason());
+            return;
+        }
+        let Some(from) = self.snapshot.local.as_ref().map(|l| l.position) else { return };
+        let dest = crate::teleport::destination(from, target.position);
+        let meters = indicators::distance(from, target.position);
+        match self.tracker.teleport_local_to(dest) {
+            Ok(()) => {
+                self.last_teleport = Some(now);
+                info!("teleport: moved {meters:.0} m to {}", target.name);
+                self.set_status(format!("Teleported to {}.", target.name));
+                self.set_menu_open(false);
+            },
+            Err(e) => {
+                warn!("teleport to {} failed: {e}", target.name);
+                self.set_status(format!("Teleport failed: {e}"));
+            },
+        }
+    }
+
+    fn hotkey(&self) -> Key {
+        settings::parse_hotkey(&self.store.current.general.menu_hotkey).unwrap_or(Key::F8)
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), Instant::now()));
+    }
+
+    fn autosave(&mut self, reason: &str) {
+        match self.store.autosave() {
+            Ok(true) => info!("settings saved ({reason})"),
+            Ok(false) => {},
+            Err(e) => {
+                warn!("settings save failed ({reason}): {e}");
+                self.set_status(format!("Save failed: {e}"));
+            },
+        }
+    }
+
+    fn set_menu_open(&mut self, open: bool) {
+        if open == self.menu_open {
+            return;
+        }
+        self.menu_open = open;
+        let s = input_block::stats();
+        info!(
+            "menu {}; DirectInput calls so far: state={} data={} withheld={}",
+            if open { "opened" } else { "closed" },
+            s.state_calls,
+            s.data_calls,
+            s.blocked
+        );
+        if open {
+            if !self.store.current.general.first_run_done && !self.walkthrough.open {
+                self.walkthrough.start();
+            }
+        } else {
+            // Closing the menu also closes the walkthrough without marking it
+            // done, so it comes back on the next open.
+            self.walkthrough.open = false;
+            self.autosave("menu closed");
+        }
+    }
+
+    fn frame(&mut self, ui: &Ui) {
+        if ui.is_key_pressed_no_repeat(self.hotkey()) {
+            self.set_menu_open(!self.menu_open);
+        }
+
+        // Read game state when a feature needs it, or for the menu.
+        let cfg = &self.store.current;
+        if cfg.indicators.enabled || cfg.party_hud.enabled || self.menu_open {
+            self.snapshot = self.tracker.snapshot();
+        }
+        indicators::draw(ui, &self.snapshot, &cfg.indicators, self.calibration);
+        let hint_shares_corner = cfg.general.show_corner_hud && !self.menu_open && cfg.general.corner == cfg.party_hud.corner;
+        party_hud::draw(ui, &self.snapshot, &cfg.party_hud, &cfg.indicators, hint_shares_corner);
+
+        if self.store.current.general.show_corner_hud && !self.menu_open {
+            self.corner_hint(ui);
+        }
+        if self.menu_open {
+            self.menu(ui);
+        }
+        if self.walkthrough.open {
+            match self.walkthrough.draw(ui, guide::bundled().walkthrough()) {
+                Outcome::Running => {},
+                done @ (Outcome::Finished | Outcome::Skipped) => {
+                    info!("walkthrough {done:?}");
+                    self.store.current.general.first_run_done = true;
+                    self.autosave("walkthrough closed");
+                },
+            }
+        }
+
+        let captured = self.menu_open || self.walkthrough.open;
+        self.capture_input.store(captured, Ordering::Relaxed);
+        input_block::set_captured(captured);
+    }
+
+    fn corner_hint(&self, ui: &Ui) {
+        let g = &self.store.current.general;
+        let [w, h] = ui.io().display_size;
+        let m = 12.0;
+        let (pos, pivot) = match g.corner {
+            Corner::TopLeft => ([m, m], [0.0, 0.0]),
+            Corner::TopRight => ([w - m, m], [1.0, 0.0]),
+            Corner::BottomLeft => ([m, h - m], [0.0, 1.0]),
+            Corner::BottomRight => ([w - m, h - m], [1.0, 1.0]),
+        };
+        ui.window("##er_qol_corner_hint")
+            .position(pos, Condition::Always)
+            .position_pivot(pivot)
+            .no_decoration()
+            .no_inputs()
+            .no_nav()
+            .always_auto_resize(true)
+            .bg_alpha(0.35)
+            .focus_on_appearing(false)
+            .bring_to_front_on_focus(false)
+            .save_settings(false)
+            .build(|| {
+                ui.text(format!("{MOD_NAME} v{VERSION} loaded"));
+                ui.text_disabled(format!("{}: open menu", g.menu_hotkey));
+                if !g.first_run_done {
+                    ui.text_disabled("First time? Open the menu for a short guide.");
+                }
+                if let Some(s) = self.update_status.as_deref()
+                    && s.starts_with("Updated")
+                    && self.started.elapsed() < Duration::from_secs(60)
+                {
+                    ui.text_colored(widgets::ACCENT, s);
+                }
+            });
+    }
+
+    fn menu(&mut self, ui: &Ui) {
+        let [w, h] = ui.io().display_size;
+        let font = ui.current_font_size();
+        let mut keep_open = true;
+        let mut teleport_action = tabs::TeleportAction::None;
+        ui.window(format!("{MOD_NAME}  v{VERSION}###er_qol_menu"))
+            .opened(&mut keep_open)
+            .position([w * 0.5, h * 0.5], Condition::FirstUseEver)
+            .position_pivot([0.5, 0.5])
+            .size([font * 38.0, font * 30.0], Condition::FirstUseEver)
+            .collapsible(false)
+            .build(|| {
+                if let Some(_bar) = ui.tab_bar("##er_qol_tabs") {
+                    if let Some(_tab) = ui.tab_item("Party") {
+                        let cfg = &mut self.store.current;
+                        tabs::party(ui, &mut cfg.party_hud, &self.snapshot, &cfg.indicators);
+                    }
+                    if let Some(_tab) = ui.tab_item("Teleport") {
+                        let cfg = &mut self.store.current;
+                        teleport_action = tabs::teleport(ui, &self.snapshot, &mut cfg.teleport, &cfg.indicators, self.teleport_pending, self.last_teleport);
+                    }
+                    if let Some(_tab) = ui.tab_item("Indicators") {
+                        tabs::indicators(ui, &mut self.store.current.indicators, &self.snapshot, &self.tracker.discovered, &mut self.calibration);
+                    }
+                    if let Some(_tab) = ui.tab_item("Settings")
+                        && let Some(msg) = tabs::settings(ui, &mut self.store, &self.paths, self.update_status.as_deref())
+                    {
+                        self.status = Some((msg, Instant::now()));
+                    }
+                    if let Some(_tab) = ui.tab_item("Guide") {
+                        tabs::guide(ui, &mut self.guide_query, &mut self.walkthrough);
+                    }
+                }
+                if let Some((msg, at)) = &self.status
+                    && at.elapsed() < STATUS_TIME
+                {
+                    ui.separator();
+                    ui.text_wrapped(msg);
+                }
+            });
+        match teleport_action {
+            tabs::TeleportAction::None => {},
+            tabs::TeleportAction::Ask(id) => self.teleport_pending = Some(id),
+            tabs::TeleportAction::Cancel => self.teleport_pending = None,
+            tabs::TeleportAction::Go(id) => self.do_teleport(id),
+        }
+        if !keep_open {
+            self.set_menu_open(false);
+        }
+    }
+}
+
+impl ImguiRenderLoop for Overlay {
+    fn initialize<'a>(&'a mut self, ctx: &mut Context, _render_context: &'a mut dyn RenderContext) {
+        ctx.fonts().add_font(&[FontSource::DefaultFontData {
+            config: Some(FontConfig { size_pixels: FONT_ATLAS_PX, ..FontConfig::default() }),
+        }]);
+        let style = ctx.style_mut();
+        style.window_rounding = 6.0;
+        style.frame_rounding = 4.0;
+        info!("overlay initialized: the game's first DX12 frame reached the hook");
+    }
+
+    fn before_render<'a>(&'a mut self, ctx: &mut Context, _render_context: &'a mut dyn RenderContext) {
+        let interactive = !self.disabled && (self.menu_open || self.walkthrough.open);
+        let io = ctx.io_mut();
+        io.mouse_draw_cursor = interactive;
+        io.font_global_scale = self.store.current.general.ui_scale * BASE_FONT_PX / FONT_ATLAS_PX;
+    }
+
+    fn render(&mut self, ui: &mut Ui) {
+        if self.disabled {
+            return;
+        }
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.frame(ui))) {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            error!("overlay UI panicked and is now disabled for this session: {msg}");
+            self.disabled = true;
+            self.menu_open = false;
+            self.walkthrough.open = false;
+            self.capture_input.store(false, Ordering::Relaxed);
+            input_block::set_captured(false);
+        }
+    }
+
+    fn message_filter(&self, _io: &Io) -> MessageFilter {
+        if self.capture_input.load(Ordering::Relaxed) { MessageFilter::InputAll } else { MessageFilter::empty() }
+    }
+}

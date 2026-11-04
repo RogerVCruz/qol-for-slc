@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/er_seamless_qol", "crates/dinput8_loader"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+# Keep line tables so panic locations and crash dumps stay readable.
+debug = "line-tables-only"
