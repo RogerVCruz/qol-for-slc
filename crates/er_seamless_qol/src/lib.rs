@@ -5,6 +5,7 @@
 //! DX12 hooks. The overlay itself is in [`ui`].
 
 mod game;
+mod graces;
 mod guide;
 mod input_block;
 mod logging;

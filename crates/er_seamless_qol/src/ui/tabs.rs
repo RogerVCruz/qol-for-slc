@@ -70,12 +70,14 @@ pub fn teleport(
     ind: &Indicators,
     pending: Option<usize>,
     last: Option<Instant>,
+    busy: Option<&str>,
 ) -> TeleportAction {
+    use crate::teleport::{Blocked, check, plan_far};
     let mut action = TeleportAction::None;
     widgets::colored_wrapped(
         ui,
         widgets::ACCENT,
-        "Moves you next to a friend the game has loaded near you: in the same region (both in the open world, or both in the same dungeon) and up to 350 m away. Teleport to a friend far away or in another region is not available yet.",
+        "Moves you next to a friend. Up to 350 m away you are moved straight there. Farther away (you in the open world), you warp to the Site of Grace nearest them, with a loading screen, and are then moved next to them.",
     );
     ui.spacing();
     ui.checkbox("Ask before teleporting", &mut cfg.confirm);
@@ -84,6 +86,7 @@ pub fn teleport(
 
     let now = Instant::now();
     match snap.local.as_ref() {
+        _ if busy.is_some() => ui.text_colored(WARN, format!("Teleporting to {}...", busy.unwrap_or_default())),
         None => ui.text_disabled("Your character is not loaded."),
         Some(_) if snap.others.is_empty() => ui.text_disabled("Nobody else is loaded near you right now."),
         Some(local) => {
@@ -94,7 +97,20 @@ pub fn teleport(
                     ui.same_line();
                     ui.text_colored(ERROR, "DOWN");
                 }
-                let allowed = crate::teleport::check(snap, p, last, now);
+                // Near move, or else the far route through a Site of Grace.
+                let (allowed, far) = match check(snap, p, last, now) {
+                    Err(Blocked::TooFar(_)) => match plan_far(snap, p, last, now) {
+                        Ok(plan) => (Ok(()), Some(plan)),
+                        Err(why) => (Err(why), None),
+                    },
+                    other => (other, None),
+                };
+                if let Some(plan) = far {
+                    ui.text_disabled(format!(
+                        "  via the Site of Grace nearest them ({} from them)",
+                        indicators::format_distance(plan.grace_to_friend, ind)
+                    ));
+                }
                 if pending == Some(p.id) && allowed.is_ok() {
                     ui.text(format!("Teleport to {}?", p.name));
                     ui.same_line();

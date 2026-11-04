@@ -82,7 +82,17 @@ The vtable RVAs are version-specific. The DLL should resolve them at startup the
 
 - Community (Practice Tool, `practice-tool/src/widgets/warp.rs`): `extern "system" fn(u64, u64, u32)` at `LuaWarp + 2`, called as `warp(*(CSLuaEventManager + 0x18), *(CSLuaEventManager + 0x08), grace_entity_id - 1000)`.
 - This **warps to a Site of Grace**, not to a position or a player. Confidence: high that the call works in vanilla (widely used tool); unknown in Seamless Co-op.
-- Teleport-to-friend options, not yet researched: (a) warp to the grace nearest the friend; (b) a map-id + coordinates warp (not documented in these sources; needs Ghidra).
+- File-scan 2026-11-04: bytes at match `0x599cfe` are `C3 90 | 48 89 5C 24 10 57 48 83 EC 20 48 8B FA 44 89 41 1C 48 8B D9`. Entry +2 is a normal prologue (`mov [rsp+10h], rbx; push rdi`) and stores the third argument at `[rcx+0x1C]`. The mod calls it only if exactly one match exists and these 6 prologue bytes are present.
+- Implemented (option a): the far teleport warps to the open-world grace nearest the friend, waits until the local player stands within 30 m of that grace, then does the near (physics) move. **Untested in game so far.**
+- Grace table: `BonfireWarpParam` from `regulation.bin` (AES-256-CBC, SoulsFormats ER key, then DCX ZSTD and BND4). Row layout: `+0x08` entity id, `+0x20` area/gridX/gridZ (u8), `+0x24` pos x/y/z (f32, block coordinates). Graces of catacombs, caves and legacy dungeons carry the open-world position of their map icon, so only rows whose entity id matches their tile are kept (213 of 225 m60/m61 rows). Generated into `src/graces.rs` by `tools/re/gen_graces.py`.
+- Runtime check of the coordinates: after a real grace warp to row 61443500 (`m60_44_35`, param position (-38.24, 74.57, 47.26)), the log showed the player at (-36.29, 74.53, 45.73) in `m60_44_35`. So `PlayerIns+0x6C0` uses the same block coordinates as the param.
+- Open: (b) a map-id + coordinates warp (needs Ghidra); friends inside dungeons.
+
+### Remote players under Seamless Co-op (runtime, 2026-11-04)
+
+- `PlayerIns+0x6D0` map id reads `0xFFFFFFFF` and `+0x68` chr_type reads 0 for remote players.
+- Their physics position (`+0x70` in the physics module) is in the local player's frame: the mod showed 3843 m and the user confirmed about 3.5 km. World position = local world position + (friend physics − local physics).
+- `WorldMapViewModel@CS` `+0x28/+0x2c` is the local player on the world map (1 unit = 1 m; `m60_44_35`: x + 4224, 7552 − z). `WorldMapRemotePlayerData@CS` `+0x10/+0x14` is not the friend's position.
 
 ## Runtime observations (2026-11-04, solo, Seamless Co-op 1.9.8)
 

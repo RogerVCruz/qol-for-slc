@@ -2,7 +2,7 @@
 
 An in-game overlay for Elden Ring **Seamless Co-op** that adds co-op quality-of-life helpers: friend markers with distance, a party HUD and teleport to a friend. Every feature lives in one menu with a built-in, searchable guide.
 
-> **Status: early (v0.1.0).** The menu, settings, guide and friend markers work, tested solo and with a friend. The party HUD and teleport to a nearby friend are new and not tested with a friend yet.
+> **Status: early (v0.3.0).** The menu, settings, guide, friend markers and party HUD work, tested solo and with a friend. Teleport to a far friend through a Site of Grace is new and not tested in game yet.
 
 <!-- GUIDE:BEGIN -->
 ## About and safety
@@ -23,7 +23,7 @@ Press **F8** to open or close the menu. While the menu is open, a mouse cursor i
 
 ### The tabs
 - **Party**: a small HUD with your party members' HP and FP.
-- **Teleport**: jump next to a friend who is near you.
+- **Teleport**: jump next to a friend, near or far.
 - **Indicators**: markers that show where your friends are and how far away they are.
 - **Settings**: menu hotkey, corner hint, text size, save and reset.
 - **Guide**: this guide, with search, hotkeys and troubleshooting.
@@ -51,10 +51,11 @@ A small panel in a screen corner (top right by default) lists your party members
 - Only players the game has loaded near you are listed. Status effects and who is in a boss fight are not shown yet.
 
 ### Teleport
-Moves you next to a friend the game has loaded near you: in the same region (both in the open world, or both inside the same legacy dungeon) and up to 350 m away. Press **Teleport** beside their name; with **Ask before teleporting** on (the default), confirm with **Yes**.
-- You land beside your friend, on the side you came from.
-- The button is greyed out, with the reason next to it, when: you are down, an invader or other hostile player is in the session, your friend is in another region or more than 350 m away, the game data cannot be read, or you teleported less than 5 seconds ago.
-- Teleport to a friend far away or in another region is not available yet.
+Moves you next to a friend. Press **Teleport** beside their name; with **Ask before teleporting** on, confirm with **Yes**.
+- Up to 350 m away: you are moved straight next to your friend, on the side you came from.
+- Farther away: you warp to the Site of Grace nearest your friend (a loading screen, like fast travel), and once you arrive you are moved next to them. The line under their name shows how far that grace is from them. This works while you are in the open world (the Lands Between or the Realm of Shadow).
+- If your friend is inside a dungeon, cave or catacomb, you arrive at the nearest grace outside and may have to walk the rest.
+- The button is greyed out, with the reason next to it, when: you are down, an invader or other hostile player is in the session, you are inside a dungeon and your friend is far, the game data cannot be read, or you teleported less than 5 seconds ago.
 - Get off Torrent first, and do not teleport into a boss arena or past a fog wall.
 
 ### Indicators
@@ -113,7 +114,7 @@ The DLL was not loaded, or its folder cannot be written to. Check the Install se
 Remove the mod (see Uninstall in the README) and start the game again to confirm the mod is the cause. When you report the problem, include er_seamless_qol.log.
 
 ### The Teleport button is greyed out
-The reason is shown next to it. "Another region" shows both map names (for example m60_42_36_00 is the open world, m10_00_00_00 is Stormveil): you are in different parts of the game and need to travel normally. "More than 350 m" means you should move closer first. "Hostile player" means an invader is in the session; teleport stays off until they leave.
+The reason is shown next to it. "Another region" shows both map names (for example m60_42_36_00 is the open world, m10_00_00_00 is Stormveil): you are in different parts of the game and need to travel normally. "Works only while you are in the open world" means you are in a dungeon and your friend is far: leave the dungeon first. "Hostile player" means an invader is in the session; teleport stays off until they leave.
 
 ### The party HUD or a marker is missing for a friend
 Only players the game has loaded near you appear. Move closer; a friend in another area or dungeon is not shown. Indicators > Diagnostics lists the players the mod can see.
@@ -128,9 +129,9 @@ Other programs that draw over DirectX 12 games can conflict with this overlay, f
 ## Known limits
 
 - Friend markers, the party HUD and teleport only see players loaded near you. Markers may be off during cutscenes or special camera modes.
-- Teleport works only to a friend in the same region and up to 350 m away.
+- Teleport to a far friend uses the Site of Grace nearest them and needs you in the open world. A friend inside a dungeon cannot be reached directly.
 - The party HUD shows FP only when the game provides it; for other players it usually does not.
-- Teleport has not been tested with a friend yet.
+- Teleport to a far friend (through a Site of Grace) is new in v0.3.0 and has not been tested in game yet.
 - Tested on eldenring.exe file version 2.4.0.0 with Seamless Co-op 1.9.8, solo and with one friend.
 - While the menu is open, mouse and keyboard input is kept from the game, but a gamepad is not.
 <!-- GUIDE:END -->

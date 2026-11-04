@@ -33,6 +33,22 @@ pub const MENU_MAN: RipSignature = RipSignature {
     insn_len: 7,
 };
 
+/// Global holding the `CSLuaEventManager*` (Practice Tool; 1 match on 2.4.0.0).
+pub const LUA_EVENT_MAN: RipSignature = RipSignature {
+    name: "CSLuaEventManager",
+    pattern: "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 ?? 41 BE 01 00 00 00 44 89 75 83",
+    disp_offset: 3,
+    insn_len: 7,
+};
+
+/// Grace warp function (Practice Tool). The match starts at the previous
+/// function's `ret`; the entry is 2 bytes later. 1 match on 2.4.0.0.
+pub const LUA_WARP: &str = "C3 ?? ?? ?? ?? ?? ?? 57 48 83 EC ?? 48 8B FA 44";
+const LUA_WARP_ENTRY: u32 = 2;
+/// First bytes of the entry on 2.4.0.0: `mov [rsp+10h], rbx; push rdi`.
+/// Checked so a shifted match never gets called.
+const LUA_WARP_PROLOGUE: [u8; 6] = [0x48, 0x89, 0x5C, 0x24, 0x10, 0x57];
+
 /// RTTI classes whose vtables we check pointers against.
 pub const CLASSES: &[&str] =
     &["WorldChrManImp@CS", "PlayerIns@CS", "PlayerGameData@CS", "CSChrPhysicsModule@CS", "CSChrDataModule@CS", "ChrCam@CS"];
@@ -92,6 +108,10 @@ pub struct Resolved {
     pub world_chr_man_global: usize,
     /// Address of the global that holds `CSMenuManImp*`, if found.
     pub menu_man_global: Option<usize>,
+    /// Address of the global that holds `CSLuaEventManager*`, if found.
+    pub lua_event_man_global: Option<usize>,
+    /// Entry of the grace warp function, if found and its prologue matched.
+    pub lua_warp: Option<usize>,
     pub vtables: HashMap<String, usize>,
     /// `.data` sections as (absolute start, length), for global scans.
     pub data_sections: Vec<(usize, usize)>,
@@ -125,6 +145,8 @@ pub fn resolve_at_startup() {
                 probe::MAP_CLASSES.len(),
                 r.menu_man_global.map_or("not found".to_owned(), |g| format!("base+{:#x}", g - r.module_base))
             );
+            let rel = |a: Option<usize>| a.map_or("not found".to_owned(), |a| format!("base+{:#x}", a - r.module_base));
+            info!("  grace warp: CSLuaEventManager global {}, LuaWarp {}", rel(r.lua_event_man_global), rel(r.lua_warp));
         },
         Err(e) => warn!("game data unavailable, friend markers are disabled: {e}"),
     }
@@ -147,6 +169,8 @@ pub fn resolve_in(image: &pe::Image) -> Result<Resolved, String> {
     let base = image.base as usize;
     let wcm = scan::resolve_rip(image, &WORLD_CHR_MAN)?;
     let menu = scan::resolve_rip(image, &MENU_MAN).ok();
+    let lua_event_man = scan::resolve_rip(image, &LUA_EVENT_MAN).ok();
+    let lua_warp = find_lua_warp(image);
     let all: Vec<&str> = CLASSES.iter().chain(probe::MAP_CLASSES).copied().collect();
     let vtables: HashMap<String, usize> = rtti::vtables(image, &all).into_iter().map(|(k, v)| (k, base + v as usize)).collect();
     for required in ["WorldChrManImp@CS", "PlayerIns@CS"] {
@@ -161,9 +185,21 @@ pub fn resolve_in(image: &pe::Image) -> Result<Resolved, String> {
         module_end,
         world_chr_man_global: base + wcm as usize,
         menu_man_global: menu.map(|m| base + m as usize),
+        lua_event_man_global: lua_event_man.map(|m| base + m as usize),
+        lua_warp: lua_warp.map(|m| base + m as usize),
         vtables,
         data_sections,
     })
+}
+
+/// RVA of the grace warp function: exactly one match, with the expected prologue.
+fn find_lua_warp(image: &pe::Image) -> Option<u32> {
+    let pattern = scan::Pattern::parse(LUA_WARP).ok()?;
+    let [hit] = scan::find_all(image, &pattern)[..] else { return None };
+    let entry = hit + LUA_WARP_ENTRY;
+    let s = image.section_of(entry)?;
+    let at = (entry - s.rva) as usize;
+    (s.data.get(at..at + LUA_WARP_PROLOGUE.len()) == Some(&LUA_WARP_PROLOGUE[..])).then_some(entry)
 }
 
 pub fn resolved() -> Option<&'static Resolved> {
@@ -227,6 +263,9 @@ pub struct Player {
     pub fp: Option<(i32, i32)>,
     pub chr_type: Option<i32>,
     pub map_id: Option<u32>,
+    /// Position in the coordinates of block `map_id` (`PlayerIns+0x6C0`).
+    /// Valid for the local player; Seamless leaves remote players' unset.
+    pub block_position: Option<Vec3>,
 }
 
 impl Player {
@@ -365,6 +404,7 @@ impl Tracker {
         let fp = pair(layout::DATA_FP, layout::DATA_MAX_FP);
         let chr_type = mem::read::<i32>(p + layout::CHR_TYPE);
         let map_id = mem::read::<u32>(p + layout::MAP_ID);
+        let block_position = read_vec3(p + layout::GLOBAL_POSITION);
 
         let name = self
             .discovered
@@ -378,7 +418,26 @@ impl Tracker {
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "Player".to_owned());
 
-        Some(Player { id: p, name, position, hp, fp, chr_type, map_id })
+        Some(Player { id: p, name, position, hp, fp, chr_type, map_id, block_position })
+    }
+
+    /// Start the game's own warp to a Site of Grace (a loading screen
+    /// follows), the way the Practice Tool's grace warp does:
+    /// `LuaWarp(*(mgr + 0x18), *(mgr + 0x08), grace_entity - 1000)`.
+    /// Call from the render thread, like the Practice Tool.
+    pub fn warp_to_grace(&self, grace_entity: u32) -> Result<(), &'static str> {
+        let r = resolved().ok_or("game data not resolved")?;
+        let func = r.lua_warp.ok_or("warp function not found in this game version")?;
+        let mgr = r.lua_event_man_global.and_then(mem::read_ptr).ok_or("CSLuaEventManager not available")?;
+        let a1 = mem::read_ptr(mgr + 0x18).ok_or("warp argument 1 not available")?;
+        let a2 = mem::read_ptr(mgr + 0x08).ok_or("warp argument 2 not available")?;
+        let target = grace_entity.checked_sub(1000).ok_or("invalid grace")?;
+        // SAFETY: `func` is the entry of the game's LuaWarp, found by a unique
+        // signature and checked prologue; the arguments are the ones the
+        // Practice Tool passes on this version.
+        let warp: extern "system" fn(u64, u64, u32) = unsafe { std::mem::transmute(func) };
+        warp(a1 as u64, a2 as u64, target);
+        Ok(())
     }
 
     /// Move the local character to `dest` (Havok position) by writing its
@@ -444,6 +503,8 @@ mod tests {
             assert_eq!(r.vtable(class).map(rva), Some(want), "{class}");
         }
         assert_eq!(r.menu_man_global.map(rva), Some(0x3d6b7b0), "CSMenuManImp global (ledger)");
+        assert_eq!(r.lua_event_man_global.map(rva), Some(0x3d67e48), "CSLuaEventManager global (ledger)");
+        assert_eq!(r.lua_warp.map(rva), Some(0x599d00), "LuaWarp entry (ledger)");
         let missing: Vec<&str> = probe::MAP_CLASSES.iter().copied().filter(|c| r.vtable(c).is_none()).collect();
         assert!(missing.is_empty(), "map classes without a vtable: {missing:?}");
         assert!(!r.data_sections.is_empty() && r.module_end > r.module_base);
