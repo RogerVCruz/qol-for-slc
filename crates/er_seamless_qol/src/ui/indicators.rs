@@ -92,7 +92,8 @@ pub fn draw(ui: &Ui, snap: &Snapshot, cfg: &Indicators, cal: Calibration) {
     let color = ImColor32::from(cfg.color);
     let shadow = ImColor32::from_rgba(0, 0, 0, 200);
 
-    let mut targets: Vec<&Player> = snap.others.iter().collect();
+    // A friend in another area has no position in our world to point at.
+    let mut targets: Vec<&Player> = snap.others.iter().filter(|p| crate::teleport::frame_of(snap, p) != crate::teleport::Frame::Other).collect();
     if cal.mark_self {
         targets.push(local);
     }

@@ -48,6 +48,9 @@ struct PendingHop {
     grace: crate::graces::Grace,
     started: Instant,
     arrived: Option<Instant>,
+    /// Where we were when the warp began, and whether we have left it since.
+    from: crate::teleport::WarpStart,
+    left: bool,
 }
 
 pub struct Overlay {
@@ -175,7 +178,8 @@ impl Overlay {
         match self.tracker.warp_to_grace(g.entity) {
             Ok(()) => {
                 self.last_teleport = Some(now);
-                self.hop = Some(PendingHop { friend: target.name.clone(), grace: g, started: now, arrived: None });
+                let from = crate::teleport::WarpStart::of(self.snapshot.local.as_ref());
+                self.hop = Some(PendingHop { friend: target.name.clone(), grace: g, started: now, arrived: None, from, left: false });
                 self.set_status(format!("Warping to the Site of Grace nearest {}...", target.name));
                 self.set_menu_open(false);
             },
@@ -197,7 +201,8 @@ impl Overlay {
             self.set_status("Teleport: the warp did not arrive at the Site of Grace.");
             return;
         }
-        let here = self.snapshot.local.as_ref().is_some_and(|l| crate::teleport::at_grace(l, &hop.grace));
+        hop.left |= hop.from.left(self.snapshot.local.as_ref());
+        let here = hop.left && self.snapshot.local.as_ref().is_some_and(|l| crate::teleport::at_grace(l, &hop.grace));
         if elapsed < HOP_MIN_WAIT || !here {
             hop.arrived = None;
             return;
@@ -269,11 +274,12 @@ impl Overlay {
         self.menu_open = open;
         let s = input_block::stats();
         info!(
-            "menu {}; DirectInput calls so far: state={} data={} withheld={}",
+            "menu {}; DirectInput calls so far: state={} data={} withheld={}; cursor moves dropped={}",
             if open { "opened" } else { "closed" },
             s.state_calls,
             s.data_calls,
-            s.blocked
+            s.blocked,
+            crate::cursor_free::dropped_moves()
         );
         if open {
             if !self.store.current.general.first_run_done && !self.walkthrough.open {
@@ -340,6 +346,7 @@ impl Overlay {
         let captured = self.menu_open || self.walkthrough.open;
         self.capture_input.store(captured, Ordering::Relaxed);
         input_block::set_captured(captured);
+        crate::cursor_free::set_freed(captured);
     }
 
     fn corner_hint(&self, ui: &Ui) {
@@ -467,6 +474,7 @@ impl ImguiRenderLoop for Overlay {
             self.walkthrough.open = false;
             self.capture_input.store(false, Ordering::Relaxed);
             input_block::set_captured(false);
+            crate::cursor_free::set_freed(false);
         }
     }
 

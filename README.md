@@ -2,7 +2,7 @@
 
 An in-game overlay for Elden Ring **Seamless Co-op** that adds co-op quality-of-life helpers: friend markers with distance, a party HUD and teleport to a friend. Every feature lives in one menu with a built-in, searchable guide.
 
-> **Status: early (v0.4.0).** The menu, settings, guide, friend markers and party HUD work, tested solo and with a friend. New in v0.4.0: friends are highlighted on the world map (tested with a friend standing next to you, zoomed in, zoomed out and scrolled away), and teleport reaches a friend in any area (dungeons, caves, catacombs, the underground; not yet tested in game with a friend in another area).
+> **Status: early (v0.4.1).** The menu, settings, guide, friend markers and party HUD work, tested solo and with a friend. Since v0.4.0, friends are highlighted on the world map (tested with a friend next to you, zoomed in, zoomed out and scrolled away), and teleport reaches a friend in any area (dungeons, caves, catacombs, the underground). The grace warp to a friend in another area was tested in game (from the Roundtable Hold to the open world). In v0.4.0 the last step, the move from the grace to the friend, never ran; v0.4.1 fixes that, and the fix has not been tested in game yet.
 
 <!-- GUIDE:BEGIN -->
 ## About and safety
@@ -19,7 +19,7 @@ An in-game overlay for Elden Ring **Seamless Co-op** that adds co-op quality-of-
 This overlay adds co-op helpers to Seamless Co-op. This short guide shows where everything is. You can skip it now and replay it at any time from the Guide tab.
 
 ### Open the menu
-Press **F8** to open or close the menu. While the menu is open, a mouse cursor is shown so you can click the options, and your mouse and keyboard stop controlling the game until you close the menu. A gamepad still controls the game.
+Press **F8** to open or close the menu. While the menu is open, a mouse cursor is shown so you can click the options, and your mouse and keyboard stop controlling the game until you close the menu. The cursor moves freely right away; you do not need to open the game's own menu first. A gamepad still controls the game.
 
 ### The tabs
 - **Party**: a small HUD with your party members' HP and FP.
@@ -140,7 +140,8 @@ Other programs that draw over DirectX 12 games can conflict with this overlay, f
 - Teleport to a friend in another area while you are in the Realm of Shadow works only when they are in the Realm of Shadow's open world.
 - Teleport to a far friend lands at the Site of Grace nearest them; inside a big dungeon that can still be a walk.
 - The party HUD shows FP only when the game provides it; for other players it usually does not.
-- The world map highlight is new in v0.4.0 and was tested with one friend in the same area. A friend in another area and teleport to a friend in another area have not been tested in game yet.
+- The world map highlight was tested with one friend in the same area. Teleport to a friend in another area was tested up to the grace warp; the move from the grace to the friend (fixed in v0.4.1) has not been tested in game yet.
+- A friend in another area has no position in your world: the in-world marker is hidden for them, and the party HUD shows the distance on the world map ("other area").
 - Tested on eldenring.exe file version 2.4.0.0 with Seamless Co-op 1.9.8, solo and with one friend.
 - While the menu is open, mouse and keyboard input is kept from the game, but a gamepad is not.
 <!-- GUIDE:END -->

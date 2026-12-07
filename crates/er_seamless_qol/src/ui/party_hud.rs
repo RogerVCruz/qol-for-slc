@@ -2,7 +2,7 @@
 
 use hudhook::imgui::{Condition, ProgressBar, StyleColor, Ui};
 
-use super::indicators::{distance, format_distance};
+use super::indicators::format_distance;
 use super::widgets::ERROR;
 use crate::game::{Player, Snapshot};
 use crate::settings::{Corner, Indicators, PartyHud};
@@ -61,7 +61,11 @@ pub fn draw(ui: &Ui, snap: &Snapshot, cfg: &PartyHud, ind: &Indicators, shift_fo
                 }
                 if cfg.show_distance && p.id != local.id {
                     ui.same_line();
-                    ui.text_disabled(format_distance(distance(p.position, local.position), ind));
+                    match crate::teleport::friend_distance(snap, p) {
+                        Some(m) if crate::teleport::frame_of(snap, p) == crate::teleport::Frame::Other => ui.text_disabled(format!("{}, other area", format_distance(m, ind))),
+                        Some(m) => ui.text_disabled(format_distance(m, ind)),
+                        None => ui.text_disabled("other area"),
+                    }
                 }
                 match p.hp {
                     Some((cur, max)) => bar(ui, cur, max, HP_COLOR, bar_w, font),

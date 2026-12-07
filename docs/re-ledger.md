@@ -127,3 +127,51 @@ The vtable RVAs are version-specific. The DLL should resolve them at startup the
 2. Remote players: a friend **nearby** is a loaded `PlayerIns` (verified 2026-11-04). A friend in **another area or dungeon** is still untested.
 3. World units are assumed to be meters (community convention); unverified.
 4. Units of `fov` (radians, vertical?) unverified.
+
+## Join warp and GameMan spawn target (2026-12-07, investigation)
+
+Question: Seamless puts a joining player next to the host. Can the mod reuse that to teleport to a friend in another area without stopping at a grace?
+
+- `GameMan@CS`: vtable `0x2a7f0a0`, global `0x3d69918`. Found by RTTI and by a scan of `.data` (runtime, 2.4.0).
+- The spawn target for the next map load is kept in GameMan (static, from tiny setters at `0x67ac10..0x67ac80`; each writes one field of `[0x3d69918]`):
+  - `+0xac8`: map id
+  - `+0xacc`: position (x, y, z) in that map's block
+  - `+0xae0`: rotation (0, yaw, 0, 0)
+  - `+0xaf0`: entity
+  - `+0xaf4 = -1`
+  - `+0xaf8` and `+0xafc`
+  - `+0xd84`, `+0xd88` and `+0xd89` come from the same message.
+- Live check after joining a friend:
+  - `+0xac8 = 0x3c2a3600` (m60_42_54), which is the map we spawned in.
+  - `+0xacc = (14.9, 966.5, -29.1)` is the block position where we spawned, next to the host.
+  - `+0xaf0 = 0`.
+  - `+0xb00..` keeps the earlier load: m60_44_36 at (-31.3, 75.9, -88.0), the save point.
+- `0x6fb4a0` fills all of those fields from one struct: `{u32 map, f32 x, y, z, f32 yaw, u32 @0x14, u32 @0x18, u8 @0x1c..0x1e}`. It has two callers:
+  - `0x6fa9ec`: the session path (`CSSessionManagerImp`, global `0x3d7a4d0`). The vanilla summon flow sets the host's position here, then calls `0xcae550` on the session manager.
+  - `0xa43bdb`: the event path (`CSEventManImp` `+0x60`).
+- LuaWarp (`0x599d00`), which the mod uses for graces, does not write the target itself. It queues the Lua bonfire warp and sets GameMan `+0xb5a = 1` (`0x67abb0`).
+- ersc.dll 1.9.8: its assertion stubs name its functions (`lea rcx,name; lea rdx,file; mov r8d,line; call 0x28680`).
+  - `SetPseudoMultiplayerSpawnPosition` (game_man.cpp:201) runs in ersc's GameMan hook. While `CSPartyMemberInfo` (`GameMan+0xd90`) `+0x174 == 2`, it overwrites GameMan `+0xaa0..+0xabc` (spawn position and rotation).
+  - It also applies a pending host position that it stores itself (wrapper `+0x78`): xyz to `+0xaa0`, w = 1, yaw to `+0xab4`.
+  - `CheckLegacyRadahnSpotPosBug` (game_man.cpp:247) special-cases `+0xb60 == 0x3eba1344`.
+- Remote friend's map: `ChrIns+0x30` holds a map id for remote players too. `+0x6d0` is `0xFFFFFFFF` and the block position `+0x6c0` is zero for remotes. So far this was seen only with the friend in the same map.
+
+Tested in game the same day, with us in the Roundtable Hold (m11_10) and the friend outside (m60_42_54):
+1. A friend in another area has **no** position in our game. Remote `ChrIns+0x30` becomes `0xFFFFFFFF`, and their physics position is a placeholder: the block origin of *our* map (physics (328, 16, 304) = block (0, 0, 0)). Only the world map entry keeps their real position, in 2D: (3726.7, 2717.2). Neither the exe nor ersc keeps a live structure with their map and 3D position. A whole-memory scan found only stale network packet copies.
+2. The grace warp (the map menu, and the mod's LuaWarp) does not use `+0xac8`. In order, it:
+   - sets `+0xb58` (byte `+0xb5a`) to 1;
+   - writes the grace entity to `+0xb60` and `+0xb6c`. That field is the respawn grace. 1051399230 was the earlier one, 11102950 is the Roundtable;
+   - about 2 s later, writes the landing spot to `+0xaa0` (xyz, 1) and the yaw to `+0xab4`. For the Roundtable that was (-330.71, -21.98, -305.86) with yaw -1.28;
+   - clears `+0xb58`.
+   The landing spot is the field ersc overwrites for joins.
+3. Conclusion: the join warp cannot be reused to land next to a friend in another area. The mechanism exists (overwrite `+0xaa0` during the load, inside the grace's map), but the friend's 3D position and map are not known until we are in their area. Seamless sends the host's position only at join time, in its own messages. Grace warp first, then the near teleport, remains the way.
+4. The landing spot can be over 100 m from the BonfireWarpParam position. Grace 63415400 (m60_41_54) landed at (-25.26, 847.67, 63.13); its param position is (78.38, 887.58, 57.84). The mod's arrival check required 30 m, so it never moved on to the friend (fixed in 0.4.1: arrival = left the start spot + in the grace's map).
+5. World map view at the widest zoom: the view stops at the map edge and the cursor is off center. 0.4.0 refused that view (no highlight at the widest zoom); 0.4.1 only requires the cursor to be inside the view.
+
+## Mouse cursor in gameplay (2026-12-07)
+
+- In gameplay the game confines the cursor to its client area with `ClipCursor` (seen as (8, 31, 1288, 751) for a 1280x720 window at (8, 31)). It also puts the cursor back at the window center with `SetCursorPos` every frame: a move to (308, 331) was undone within 20 ms, back to (648, 391). This was observed from outside with GetClipCursor/GetCursorPos while the mod menu was open in 0.4.0.
+- The game's own menu (Esc) releases both, which is why Esc then F8 gave a usable mouse.
+- The exe imports `ClipCursor`, `SetCursorPos`, `GetCursorPos` and `ShowCursor` from user32.
+- Fix in 0.4.1 (`cursor_free.rs`): while the menu is open, the game's `SetCursorPos` calls are dropped and its `ClipCursor` calls are replaced by "no clip". The game's last clip is restored when the menu closes.
+

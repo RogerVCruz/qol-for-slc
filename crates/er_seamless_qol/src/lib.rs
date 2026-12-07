@@ -7,6 +7,7 @@
 mod game;
 mod graces;
 mod guide;
+mod cursor_free;
 mod input_block;
 mod logging;
 mod paths;
@@ -104,6 +105,10 @@ fn init(hmodule: HINSTANCE) {
             match input_block::install() {
                 Ok(what) => info!("input blocking ready: {what}"),
                 Err(e) => warn!("input blocking unavailable, clicks in the menu may reach the game: {e}"),
+            }
+            match cursor_free::install() {
+                Ok(what) => info!("cursor release ready: {what}"),
+                Err(e) => warn!("cursor release unavailable, the mouse may stay locked in the menu: {e}"),
             }
             // Signatures and RTTI for friend markers; slow, so not on the render thread.
             game::resolve_at_startup();

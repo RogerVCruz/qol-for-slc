@@ -134,7 +134,7 @@ fn cursor_control(r: &Resolved, dlg: usize) -> Option<usize> {
 }
 
 /// Turn the visible map rectangle into a view for a display of `display` pixels.
-/// Checks that the rectangle is sane and centered on `center`.
+/// Checks that the rectangle is sane and contains the cursor at `center`.
 pub fn view_from_rect(rect: [f32; 4], center: [f32; 2], display: [f32; 2]) -> Option<MapView> {
     let [l, t, rr, b] = rect;
     let (w, h) = (rr - l, b - t);
@@ -143,8 +143,11 @@ pub fn view_from_rect(rect: [f32; 4], center: [f32; 2], display: [f32; 2]) -> Op
         && h > 10.0
         && w < 50_000.0
         && ((w / h) - 16.0 / 9.0).abs() < 0.05
-        && (((l + rr) * 0.5 - center[0]).abs() < w * 0.01)
-        && (((t + b) * 0.5 - center[1]).abs() < h * 0.01)
+        // The cursor is inside the view. It is at the view's center except
+        // when the map is scrolled against its edge (always so when zoomed
+        // all the way out), so the center itself is not checked.
+        && (l..=rr).contains(&center[0])
+        && (t..=b).contains(&center[1])
         && display[0] > 0.0
         && display[1] > 0.0;
     ok.then(|| MapView {
@@ -206,10 +209,16 @@ mod tests {
         let s = v.to_screen([3730.59, 2720.99]);
         assert!((s[0] - 259.2).abs() < 1.0 && (s[1] - 474.1).abs() < 1.0, "{s:?}");
         // Zoom step 2, before: player drawn at about (469, 359).
-        let v = view_from_rect([3417.157, 2480.989, 4270.501, 2960.991], [3843.829, 2720.990], [1280.0, 720.0]).unwrap();
+        let v = view_from_rect([3417.157, 2480.989, 4270.501, 2960.991], [3843.829, 2720.99], [1280.0, 720.0]).unwrap();
         let s = v.to_screen([3730.59, 2720.99]);
         assert!((s[0] - 470.1).abs() < 1.5 && (s[1] - 360.0).abs() < 1.5, "{s:?}");
-        // A rectangle not centered on the cursor is refused.
+        // Zoomed all the way out the view stops at the map's edge and the
+        // cursor (the player, 3729.5, 2722.2) is off center; the game drew the
+        // player at about (495, 360).
+        let v = view_from_rect([-6.061, 5.340, 9654.061, 5439.109], [3729.481, 2722.225], [1280.0, 720.0]).unwrap();
+        let s = v.to_screen([3729.481, 2722.225]);
+        assert!((s[0] - 495.3).abs() < 1.5 && (s[1] - 360.0).abs() < 1.5, "{s:?}");
+        // A rectangle that does not contain the cursor is refused.
         assert!(view_from_rect([0.0, 0.0, 1920.0, 1080.0], [5000.0, 5000.0], [1280.0, 720.0]).is_none());
     }
 
@@ -217,7 +226,7 @@ mod tests {
     fn grid_formula_matches_the_game() {
         // m60_42_55, block (-24.161, _, -48.490): the game showed (3687.839, 2480.490).
         let m = map_from_grid(42.0 * 256.0 - 24.161, 55.0 * 256.0 - 48.490);
-        assert!((m[0] - 3687.839).abs() < 0.01 && (m[1] - 2480.490).abs() < 0.01, "{m:?}");
+        assert!((m[0] - 3687.839).abs() < 0.01 && (m[1] - 2480.49).abs() < 0.01, "{m:?}");
         // m60_44_35: map_x = x + 4224, map_y = 7552 - z (first session's finding).
         let m = map_from_grid(44.0 * 256.0 + 10.0, 35.0 * 256.0 + 20.0);
         assert!((m[0] - 4234.0).abs() < 0.01 && (m[1] - 7532.0).abs() < 0.01, "{m:?}");

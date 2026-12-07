@@ -44,8 +44,9 @@ const LANDS_BETWEEN: u8 = 60;
 const TILE: f32 = 256.0;
 /// Larger than any open-world distance; beyond it the friend's position is a bad read.
 const MAX_WORLD_DISTANCE: f32 = 20_000.0;
-/// After a warp, this close to the grace (meters) counts as arrived.
-pub const ARRIVAL_RADIUS: f32 = 30.0;
+/// Moving this far (meters) within one map after a warp began counts as the
+/// warp having landed. Walking this far during the load is not possible.
+pub const WARP_MOVED: f32 = 30.0;
 /// A remote player on the world map this close (map units = meters) to where
 /// physics puts a friend is that friend.
 pub const MATCH_RADIUS: f32 = 40.0;
@@ -173,6 +174,20 @@ pub fn unclaimed_remotes(snap: &Snapshot) -> Vec<[f32; 2]> {
     map.remotes.iter().copied().filter(|&r| !claimed.iter().any(|&c| distance2(r, c) <= MATCH_RADIUS)).collect()
 }
 
+/// Distance to a friend in meters. In another area their physics position is
+/// a placeholder, so the world map positions are used (flat distance), or
+/// `None` when the map cannot tell which entry is theirs.
+pub fn friend_distance(snap: &Snapshot, friend: &Player) -> Option<f32> {
+    let local = snap.local.as_ref()?;
+    match frame_of(snap, friend) {
+        Frame::Same | Frame::Unknown => Some(distance(friend.position, local.position)),
+        Frame::Other => {
+            let you = snap.map.as_ref()?.local?;
+            friend_map_position(snap, friend).map(|f| distance2(f, you))
+        },
+    }
+}
+
 /// The friend's position on the world map, if it can be told.
 pub fn friend_map_position(snap: &Snapshot, friend: &Player) -> Option<[f32; 2]> {
     match frame_of(snap, friend) {
@@ -281,14 +296,38 @@ pub fn plan_far(snap: &Snapshot, target: &Player, last: Option<Instant>, now: In
     )
 }
 
-/// Whether the local player stands at `grace` (after a warp). Graces whose
-/// position in their own map is unknown count as reached once we are in that map.
+/// Where the local player was when a grace warp began.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WarpStart {
+    pub map: Option<u32>,
+    pub block: Option<Vec3>,
+}
+
+impl WarpStart {
+    pub fn of(local: Option<&Player>) -> Self {
+        Self { map: local.and_then(|l| l.map_id), block: local.and_then(|l| l.block_position) }
+    }
+
+    /// Whether `now` shows that the warp has happened (or is loading): the
+    /// player is gone (loading screen), in another map, or far from the start.
+    pub fn left(&self, now: Option<&Player>) -> bool {
+        let Some(now) = now else { return true };
+        if now.map_id != self.map {
+            return true;
+        }
+        match (now.block_position, self.block) {
+            (Some(a), Some(b)) => distance(a, b) > WARP_MOVED,
+            _ => false,
+        }
+    }
+}
+
+/// Whether the local player is in the map of `grace`. Only meaningful once
+/// [`WarpStart::left`] said the warp happened. The grace's own position is not
+/// checked: the param position can be over 100 m from where the warp lands
+/// (m60_41_54: 111 m, seen in game 2026-12-07).
 pub fn at_grace(local: &Player, grace: &Grace) -> bool {
     local.map_id == Some(grace.map)
-        && match grace.pos {
-            Some(pos) => local.block_position.is_some_and(|p| distance(p, pos) <= ARRIVAL_RADIUS),
-            None => true,
-        }
 }
 
 /// Landing spot: beside the friend, on the side the local player is on.
@@ -494,17 +533,42 @@ mod tests {
     }
 
     #[test]
+    fn distance_to_a_friend_in_another_area_uses_the_map() {
+        // Seen in game 2026-12-07: us in the Roundtable Hold, the friend outside.
+        // Their physics position is a placeholder (block origin of our map).
+        let friend = player(2, chr_type::WHITE_PHANTOM, MAP, [328.0, 16.0, 304.0], 800);
+        let s = snap(player(1, chr_type::LOCAL, 0x0B0A_0000, [-2.86, -5.96, -1.82], 900), vec![friend.clone()]);
+        let s = with_map(s, [2833.0, 7608.0], vec![[3727.0, 2717.0]]);
+        assert_eq!(frame_of(&s, &friend), Frame::Other);
+        let d = friend_distance(&s, &friend).unwrap();
+        assert!((d - 4972.0).abs() < 1.0, "{d}");
+        // Same area: the 3D distance.
+        let near = player(2, chr_type::WHITE_PHANTOM, MAP, [3.0, 0.0, 4.0], 800);
+        let s = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 900), vec![near.clone()]);
+        assert_eq!(friend_distance(&s, &near), Some(5.0));
+    }
+
+    #[test]
     fn arrival_at_grace() {
-        let g = GRACES.iter().find(|g| g.row == 61443500).unwrap();
-        let mut you = player(1, chr_type::LOCAL, g.map, [0.0; 3], 900);
-        you.block_position = Some([-36.29, 74.53, 45.73]); // logged right after a real warp there
-        assert!(at_grace(&you, g));
-        you.block_position = Some([60.0, 74.0, 45.0]);
-        assert!(!at_grace(&you, g));
-        // A grace known only by its map: being in that map is enough.
-        let icon_only = GRACES.iter().find(|g| g.pos.is_none()).unwrap();
-        let you = player(1, chr_type::LOCAL, icon_only.map, [0.0; 3], 900);
-        assert!(at_grace(&you, icon_only));
+        let g = GRACES.iter().find(|g| g.row == 63415400).unwrap();
+        // Real warp, 2026-12-07: from the Roundtable Hold to m60_41_54, landing
+        // at (-25.26, 847.67, 63.13), 111 m from the param position.
+        let mut before = player(1, chr_type::LOCAL, 0x0B0A_0000, [0.0; 3], 900);
+        before.block_position = Some([-330.86, -21.96, -305.82]);
+        let start = WarpStart::of(Some(&before));
+        assert!(!start.left(Some(&before)), "nothing happened yet");
+        assert!(start.left(None), "loading screen");
+        let mut after = player(1, chr_type::LOCAL, g.map, [0.0; 3], 900);
+        after.block_position = Some([-25.26, 847.67, 63.13]);
+        assert!(start.left(Some(&after)));
+        assert!(at_grace(&after, g));
+        // Warping inside one map: a few steps are not a warp, a long jump is.
+        let mut walked = before.clone();
+        walked.block_position = Some([-320.0, -21.96, -300.0]);
+        assert!(!start.left(Some(&walked)));
+        walked.block_position = Some([-200.0, -21.96, -300.0]);
+        assert!(start.left(Some(&walked)));
+        assert!(!at_grace(&before, g));
     }
 
     #[test]
