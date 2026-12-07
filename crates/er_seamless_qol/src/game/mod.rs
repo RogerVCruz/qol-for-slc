@@ -11,6 +11,7 @@ pub mod pe;
 pub mod probe;
 pub mod rtti;
 pub mod scan;
+pub mod worldmap;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -292,6 +293,8 @@ pub struct Snapshot {
     pub local: Option<Player>,
     pub others: Vec<Player>,
     pub camera: Option<Camera>,
+    /// The game's world map data (you and remote players in map coordinates).
+    pub map: Option<worldmap::WorldMap>,
     /// Why the snapshot is incomplete, for the Diagnostics view.
     pub problem: Option<&'static str>,
 }
@@ -375,6 +378,7 @@ impl Tracker {
         }
 
         snap.camera = self.camera(r, wcm);
+        snap.map = worldmap::read(r);
         if snap.camera.is_none() {
             snap.problem = Some("camera not found");
         }

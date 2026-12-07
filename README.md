@@ -2,7 +2,7 @@
 
 An in-game overlay for Elden Ring **Seamless Co-op** that adds co-op quality-of-life helpers: friend markers with distance, a party HUD and teleport to a friend. Every feature lives in one menu with a built-in, searchable guide.
 
-> **Status: early (v0.3.0).** The menu, settings, guide, friend markers and party HUD work, tested solo and with a friend. Teleport to a far friend through a Site of Grace is new and not tested in game yet.
+> **Status: early (v0.4.0).** The menu, settings, guide, friend markers and party HUD work, tested solo and with a friend. New in v0.4.0: friends are highlighted on the world map (tested with a friend standing next to you, zoomed in, zoomed out and scrolled away), and teleport reaches a friend in any area (dungeons, caves, catacombs, the underground; not yet tested in game with a friend in another area).
 
 <!-- GUIDE:BEGIN -->
 ## About and safety
@@ -24,7 +24,7 @@ Press **F8** to open or close the menu. While the menu is open, a mouse cursor i
 ### The tabs
 - **Party**: a small HUD with your party members' HP and FP.
 - **Teleport**: jump next to a friend, near or far.
-- **Indicators**: markers that show where your friends are and how far away they are.
+- **Indicators**: markers that show where your friends are and how far away they are, in the world and on the world map.
 - **Settings**: menu hotkey, corner hint, text size, save and reset.
 - **Guide**: this guide, with search, hotkeys and troubleshooting.
 
@@ -51,11 +51,13 @@ A small panel in a screen corner (top right by default) lists your party members
 - Only players the game has loaded near you are listed. Status effects and who is in a boss fight are not shown yet.
 
 ### Teleport
-Moves you next to a friend. Press **Teleport** beside their name; with **Ask before teleporting** on, confirm with **Yes**.
-- Up to 350 m away: you are moved straight next to your friend, on the side you came from.
-- Farther away: you warp to the Site of Grace nearest your friend (a loading screen, like fast travel), and once you arrive you are moved next to them. The line under their name shows how far that grace is from them. This works while you are in the open world (the Lands Between or the Realm of Shadow).
-- If your friend is inside a dungeon, cave or catacomb, you arrive at the nearest grace outside and may have to walk the rest.
-- The button is greyed out, with the reason next to it, when: you are down, an invader or other hostile player is in the session, you are inside a dungeon and your friend is far, the game data cannot be read, or you teleported less than 5 seconds ago.
+Moves you next to a friend, wherever they are. Press **Teleport** beside their name; with **Ask before teleporting** on, confirm with **Yes**.
+- Up to 350 m away in the same area: you are moved straight next to your friend, on the side you came from.
+- Farther away, or in another area: you warp to the Site of Grace nearest your friend (a loading screen, like fast travel), and once you arrive you are moved next to them. The line under their name shows which map that grace is in and how far it is from them.
+- Every Site of Grace counts: the open world, the Realm of Shadow, legacy dungeons such as Stormveil, the underground, catacombs, caves and tunnels. It works from wherever you are, dungeons included.
+- To tell whether your friend is in your area, the mod compares their position with where the game's world map shows them. A friend in another area is never moved to directly, only through a grace.
+- If no grace lies right next to your friend, you arrive at the nearest one and may have to walk the rest.
+- The button is greyed out, with the reason next to it, when: you are down, an invader or other hostile player is in the session, your friend's position cannot be worked out, the game data cannot be read, or you teleported less than 5 seconds ago.
 - Get off Torrent first, and do not teleport into a boss arena or past a fog wall.
 
 ### Indicators
@@ -68,7 +70,10 @@ Markers over party members with their name and distance, plus arrows at the scre
 - **Off-screen arrows**: arrows at the screen edge pointing to friends you cannot see.
 - **Show names**: the player's name above the marker.
 - Seamless Co-op has its own overhead name display (overhead_player_display in ersc_settings.ini). These markers are separate from it.
-- **Diagnostics** (bottom of the tab) shows what the mod reads from the game: your character, the other players it sees and the camera. **Mark my own character** puts a marker over you, to check that markers line up; it should float just above your head. **Map research mode** is a development aid for upcoming world-map features: while it is on, it records how the game's map stores its position and zoom in er_seamless_qol.log. It only reads game memory and is off every time the game starts.
+- **Highlight friends on the world map**: while the world map is open, each party member gets a pulsing ring with their name and distance from you. A friend outside the part of the map you are looking at gets an arrow at the edge of the map pointing to them. This works wherever they are, dungeons included, because it uses the position the game itself keeps for them on the map. A party member whose name the mod cannot tell is shown as "Party member".
+- **Highlight color**, **Names and distance**, **Arrows at the map edge**, **Pulse** and **Highlight size** change how the highlights look.
+- While the world map is open, the in-world markers are hidden so they do not cover the map.
+- **Diagnostics** (bottom of the tab) shows what the mod reads from the game: your character, the other players it sees, the camera and the world map. **Mark my own character** puts a marker over you, to check that markers line up; it should float just above your head. **Mark me on the world map** does the same on the map: the ring should sit on the game's own arrow for you. **Map research mode** is a development aid: while it is on, it records how the game's map stores its position and zoom in er_seamless_qol.log. It only reads game memory and is off every time the game starts.
 
 ### Settings
 - **Menu hotkey**: the key that opens and closes the menu.
@@ -114,7 +119,10 @@ The DLL was not loaded, or its folder cannot be written to. Check the Install se
 Remove the mod (see Uninstall in the README) and start the game again to confirm the mod is the cause. When you report the problem, include er_seamless_qol.log.
 
 ### The Teleport button is greyed out
-The reason is shown next to it. "Another region" shows both map names (for example m60_42_36_00 is the open world, m10_00_00_00 is Stormveil): you are in different parts of the game and need to travel normally. "Works only while you are in the open world" means you are in a dungeon and your friend is far: leave the dungeon first. "Hostile player" means an invader is in the session; teleport stays off until they leave.
+The reason is shown next to it. "Their position could not be worked out" means the mod cannot tell where your friend is: open the world map once, or wait until they move; with two or more friends in other areas at once the mod cannot tell them apart. "Hostile player" means an invader is in the session; teleport stays off until they leave.
+
+### My friend is not highlighted on the world map
+Check that Indicators > Highlight friends on the world map is on. Indicators > Diagnostics shows how many other players the game places on the world map; if it says 0, the game has no position for them right now (for example during their loading screen).
 
 ### The party HUD or a marker is missing for a friend
 Only players the game has loaded near you appear. Move closer; a friend in another area or dungeon is not shown. Indicators > Diagnostics lists the players the mod can see.
@@ -128,10 +136,11 @@ Other programs that draw over DirectX 12 games can conflict with this overlay, f
 
 ## Known limits
 
-- Friend markers, the party HUD and teleport only see players loaded near you. Markers may be off during cutscenes or special camera modes.
-- Teleport to a far friend uses the Site of Grace nearest them and needs you in the open world. A friend inside a dungeon cannot be reached directly.
+- Friend markers and the party HUD only see players loaded near you. Markers may be off during cutscenes or special camera modes. The world map highlight and teleport also reach friends in other areas.
+- Teleport to a friend in another area while you are in the Realm of Shadow works only when they are in the Realm of Shadow's open world.
+- Teleport to a far friend lands at the Site of Grace nearest them; inside a big dungeon that can still be a walk.
 - The party HUD shows FP only when the game provides it; for other players it usually does not.
-- Teleport to a far friend (through a Site of Grace) is new in v0.3.0 and has not been tested in game yet.
+- The world map highlight is new in v0.4.0 and was tested with one friend in the same area. A friend in another area and teleport to a friend in another area have not been tested in game yet.
 - Tested on eldenring.exe file version 2.4.0.0 with Seamless Co-op 1.9.8, solo and with one friend.
 - While the menu is open, mouse and keyboard input is kept from the game, but a gamepad is not.
 <!-- GUIDE:END -->

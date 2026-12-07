@@ -1,25 +1,38 @@
 //! Teleport to a friend: the rules, kept free of game access so they can be
 //! unit-tested.
 //!
-//! Near (up to `MAX_DISTANCE`): the local character's physics position is
-//! moved next to the friend. Both are in the same loaded physics world.
+//! Near (up to `MAX_DISTANCE`, same area): the local character's physics
+//! position is moved next to the friend.
 //!
-//! Far (open world only): the game's own grace warp takes you to the Site of
+//! Far (anywhere else): the game's own grace warp takes you to the Site of
 //! Grace nearest the friend (a loading screen), then the near move puts you
-//! next to them. The friend's world position is ours plus the difference of
-//! the two physics positions, which share one frame (verified in game).
+//! next to them. Every grace is a candidate: open world, Realm of Shadow,
+//! legacy dungeons, the underground, catacombs and caves.
 //!
-//! Map ids are `mAA_BB_CC_DD` packed as bytes `0xAABBCCDD`: AA is the region
-//! (60 = open world), BB/CC the tile. Requiring the whole id to match (the
-//! first version) refused friends on a neighbouring open-world tile.
+//! Where the friend is comes from two sources:
+//! - Physics: their physics position is in our frame while both of us are in
+//!   the same area (verified in game: 3843 m shown, about 3.5 km real), so
+//!   their position is ours plus the difference.
+//! - The world map: the game keeps a map position for every remote player
+//!   (`WorldMapRemotePlayerData`), converted from whatever map they are in.
+//!
+//! Physics is trusted only when the map agrees with it (some remote player on
+//! the map within `MATCH_RADIUS` of where physics puts the friend). A friend
+//! in another map (a dungeon while you are outside, say) gets no match: then
+//! the map position is used, and the near move is refused because their
+//! physics position is not in our frame.
+//!
+//! Map ids are `mAA_BB_CC_DD` packed as bytes `0xAABBCCDD`: AA is the area
+//! (60 = Lands Between open world, 61 = Realm of Shadow), BB/CC the tile.
 
 use std::time::{Duration, Instant};
 
+use crate::game::worldmap::{WorldMap, grid_from_map, map_from_grid};
 use crate::game::{Player, Snapshot, Vec3, chr_type};
 use crate::graces::{GRACES, Grace};
 
 pub const COOLDOWN: Duration = Duration::from_secs(5);
-/// Farthest teleport allowed (meters).
+/// Farthest near move allowed (meters).
 pub const MAX_DISTANCE: f32 = 350.0;
 /// Land this far from the friend (meters), on the side you came from.
 const SIDE_OFFSET: f32 = 1.2;
@@ -27,11 +40,15 @@ const SIDE_OFFSET: f32 = 1.2;
 const LIFT: f32 = 0.5;
 /// Open-world areas: blocks `mAA_XX_ZZ_00` on one grid of 256 m tiles.
 const OPEN_WORLD: [u8; 2] = [60, 61];
+const LANDS_BETWEEN: u8 = 60;
 const TILE: f32 = 256.0;
 /// Larger than any open-world distance; beyond it the friend's position is a bad read.
 const MAX_WORLD_DISTANCE: f32 = 20_000.0;
 /// After a warp, this close to the grace (meters) counts as arrived.
 pub const ARRIVAL_RADIUS: f32 = 30.0;
+/// A remote player on the world map this close (map units = meters) to where
+/// physics puts a friend is that friend.
+pub const MATCH_RADIUS: f32 = 40.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
@@ -40,11 +57,15 @@ pub enum Blocked {
     Hostile,
     TypesUnreadable,
     MapUnknown,
-    OtherRegion { you: u32, them: u32 },
     TooFar(u32),
+    /// The friend is in another map (dungeon, cave, underground...): no near move.
+    OtherArea,
     Cooldown(u64),
-    /// Far teleport needs you in the open world.
-    NotOpenWorld,
+    /// The friend's position could not be worked out.
+    Unlocated,
+    /// The friend is in another map and we are in the Realm of Shadow, where
+    /// map positions cannot be turned into grace positions yet.
+    RealmOfShadowMap,
     NoGrace,
 }
 
@@ -54,8 +75,12 @@ pub fn map_name(id: u32) -> String {
     format!("m{a:02}_{b:02}_{c:02}_{d:02}")
 }
 
-fn region(id: u32) -> u8 {
+fn area(id: u32) -> u8 {
     id.to_be_bytes()[0]
+}
+
+fn is_open_world(id: u32) -> bool {
+    OPEN_WORLD.contains(&area(id)) && id & 0xFF == 0
 }
 
 impl Blocked {
@@ -66,14 +91,13 @@ impl Blocked {
             Blocked::Hostile => "An invader or other hostile player is in the session. Teleport is off until they leave.".into(),
             Blocked::TypesUnreadable => "Player types could not be read, so it cannot be checked that no invader is present.".into(),
             Blocked::MapUnknown => "The map area could not be read.".into(),
-            Blocked::OtherRegion { you, them } => format!(
-                "They are in another region (you {}, them {}). Cross-region teleport is not available yet.",
-                map_name(you),
-                map_name(them)
-            ),
-            Blocked::TooFar(m) => format!("They are {m} m away; teleport works up to {} m. Move closer first.", MAX_DISTANCE as u32),
+            Blocked::TooFar(m) => format!("They are {m} m away; a direct move works up to {} m.", MAX_DISTANCE as u32),
+            Blocked::OtherArea => "They are in another area (a dungeon, cave or the underground, or outside of yours).".into(),
             Blocked::Cooldown(s) => format!("Wait {s} s."),
-            Blocked::NotOpenWorld => "Teleport to a far friend works only while you are in the open world.".into(),
+            Blocked::Unlocated => "Their position could not be worked out. Open the world map once, or ask them to move a little.".into(),
+            Blocked::RealmOfShadowMap => {
+                "In the Realm of Shadow, teleport works only while your friend is in the open world too (not in a dungeon).".into()
+            },
             Blocked::NoGrace => "No Site of Grace found near them.".into(),
         }
     }
@@ -105,18 +129,74 @@ fn distance(a: Vec3, b: Vec3) -> f32 {
     a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum::<f32>().sqrt()
 }
 
+fn distance2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+/// Map data good enough to tell areas apart: our map position and at least
+/// one remote player.
+fn usable_map(snap: &Snapshot) -> Option<(&WorldMap, [f32; 2])> {
+    let map = snap.map.as_ref()?;
+    let local = map.local?;
+    (!map.remotes.is_empty()).then_some((map, local))
+}
+
+/// Where physics puts `friend` on the world map: our map position plus the
+/// physics difference (map y grows to the south, world z to the north).
+pub fn predicted_map(snap: &Snapshot, friend: &Player) -> Option<[f32; 2]> {
+    let local = snap.local.as_ref()?;
+    let here = snap.map.as_ref()?.local?;
+    Some([here[0] + friend.position[0] - local.position[0], here[1] - (friend.position[2] - local.position[2])])
+}
+
+/// Whether a friend's physics position is in our frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    /// The world map agrees with physics.
+    Same,
+    /// The world map shows nobody where physics puts them: they are in
+    /// another map, and their physics position means nothing here.
+    Other,
+    /// No map data to check against.
+    Unknown,
+}
+
+pub fn frame_of(snap: &Snapshot, friend: &Player) -> Frame {
+    let (Some((map, _)), Some(p)) = (usable_map(snap), predicted_map(snap, friend)) else { return Frame::Unknown };
+    if map.remotes.iter().any(|&r| distance2(r, p) <= MATCH_RADIUS) { Frame::Same } else { Frame::Other }
+}
+
+/// Remote players on the map that no friend in our frame accounts for.
+pub fn unclaimed_remotes(snap: &Snapshot) -> Vec<[f32; 2]> {
+    let Some((map, _)) = usable_map(snap) else { return Vec::new() };
+    let claimed: Vec<[f32; 2]> = snap.others.iter().filter_map(|f| predicted_map(snap, f)).collect();
+    map.remotes.iter().copied().filter(|&r| !claimed.iter().any(|&c| distance2(r, c) <= MATCH_RADIUS)).collect()
+}
+
+/// The friend's position on the world map, if it can be told.
+pub fn friend_map_position(snap: &Snapshot, friend: &Player) -> Option<[f32; 2]> {
+    match frame_of(snap, friend) {
+        Frame::Same | Frame::Unknown => predicted_map(snap, friend),
+        Frame::Other => {
+            // Only unambiguous: one friend elsewhere, one unexplained map entry.
+            let elsewhere = snap.others.iter().filter(|f| frame_of(snap, f) == Frame::Other).count();
+            match unclaimed_remotes(snap)[..] {
+                [only] if elsewhere == 1 => Some(only),
+                _ => None,
+            }
+        },
+    }
+}
+
 /// Whether the local player may move next to `target` right now (near teleport).
 pub fn check(snap: &Snapshot, target: &Player, last: Option<Instant>, now: Instant) -> Result<(), Blocked> {
     let local = ready(snap, last, now)?;
-    let plausible = |id: u32| (10..=99).contains(&region(id));
-    match (local.map_id.filter(|&m| plausible(m)), target.map_id.filter(|&m| plausible(m))) {
-        (Some(a), Some(b)) if region(a) == region(b) => {},
-        (Some(you), Some(them)) => return Err(Blocked::OtherRegion { you, them }),
-        // Seamless Co-op leaves remote players' map id at 0xFFFFFFFF. Their
-        // physics position is still in our frame (verified in game: 3843 m
-        // shown, about 3.5 km real), so the distance check below decides.
-        (Some(_), None) => {},
-        (None, _) => return Err(Blocked::MapUnknown),
+    // Seamless Co-op leaves remote players' map id at 0xFFFFFFFF; ours must be readable.
+    if !local.map_id.is_some_and(|m| (10..=99).contains(&area(m))) {
+        return Err(Blocked::MapUnknown);
+    }
+    if frame_of(snap, target) == Frame::Other {
+        return Err(Blocked::OtherArea);
     }
     let d = distance(target.position, local.position);
     if d > MAX_DISTANCE {
@@ -125,10 +205,18 @@ pub fn check(snap: &Snapshot, target: &Player, last: Option<Instant>, now: Insta
     Ok(())
 }
 
-/// World position of a point in an open-world block: tile * 256 + block position.
+/// Position of a block position on its region's open-world grid.
 pub fn world_position(map: u32, block: Vec3) -> Option<Vec3> {
-    let [area, x, z, d] = map.to_be_bytes();
-    (OPEN_WORLD.contains(&area) && d == 0).then(|| [x as f32 * TILE + block[0], block[1], z as f32 * TILE + block[2]])
+    let [a, x, z, d] = map.to_be_bytes();
+    (OPEN_WORLD.contains(&a) && d == 0).then(|| [x as f32 * TILE + block[0], block[1], z as f32 * TILE + block[2]])
+}
+
+/// Which open-world region the local player's map belongs to.
+fn region_of(map: u32) -> u8 {
+    if is_open_world(map) {
+        return area(map);
+    }
+    GRACES.iter().find(|g| g.map == map).map_or(LANDS_BETWEEN, |g| g.region)
 }
 
 /// How to reach a far friend: warp to `grace`, then move next to them.
@@ -139,29 +227,68 @@ pub struct FarPlan {
     pub grace_to_friend: f32,
 }
 
-/// Plan a far teleport to `target` (use when [`check`] says `TooFar`).
-pub fn plan_far(snap: &Snapshot, target: &Player, last: Option<Instant>, now: Instant) -> Result<FarPlan, Blocked> {
-    let local = ready(snap, last, now)?;
-    let map = local.map_id.ok_or(Blocked::MapUnknown)?;
-    let block = local.block_position.ok_or(Blocked::MapUnknown)?;
-    let here = world_position(map, block).ok_or(Blocked::NotOpenWorld)?;
-    let friend: Vec3 = std::array::from_fn(|i| here[i] + target.position[i] - local.position[i]);
-    if !friend.iter().all(|c| c.is_finite()) || distance(here, friend) > MAX_WORLD_DISTANCE {
-        return Err(Blocked::MapUnknown);
-    }
-    let area = region(map);
-    GRACES
-        .iter()
-        .filter(|g| region(g.map) == area)
-        .filter_map(|g| Some((*g, distance(world_position(g.map, g.pos)?, friend))))
+fn nearest(candidates: impl Iterator<Item = (Grace, f32)>) -> Result<FarPlan, Blocked> {
+    candidates
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(grace, grace_to_friend)| FarPlan { grace, grace_to_friend })
         .ok_or(Blocked::NoGrace)
 }
 
-/// Whether the local player stands at `grace` (after a warp).
+/// Plan a far teleport to `target` (use when [`check`] says `TooFar` or `OtherArea`).
+pub fn plan_far(snap: &Snapshot, target: &Player, last: Option<Instant>, now: Instant) -> Result<FarPlan, Blocked> {
+    let local = ready(snap, last, now)?;
+    let map = local.map_id.filter(|&m| (10..=99).contains(&area(m))).ok_or(Blocked::MapUnknown)?;
+    let block = local.block_position.ok_or(Blocked::MapUnknown)?;
+    let delta: Vec3 = std::array::from_fn(|i| target.position[i] - local.position[i]);
+    let frame = frame_of(snap, target);
+
+    // Same frame, both in the open world: physics, in 3D, open-world graces.
+    if frame != Frame::Other
+        && let Some(here) = world_position(map, block)
+    {
+        let friend: Vec3 = std::array::from_fn(|i| here[i] + delta[i]);
+        if !friend.iter().all(|c| c.is_finite()) || distance(here, friend) > MAX_WORLD_DISTANCE {
+            return Err(Blocked::MapUnknown);
+        }
+        let region = area(map);
+        return nearest(
+            GRACES.iter().filter(|g| area(g.map) == region && is_open_world(g.map)).map(|g| (*g, distance(g.world, friend))),
+        );
+    }
+    // Same frame inside a dungeon: graces of this map, in its own coordinates.
+    if frame == Frame::Same {
+        let friend: Vec3 = std::array::from_fn(|i| block[i] + delta[i]);
+        return nearest(GRACES.iter().filter(|g| g.map == map).filter_map(|g| Some((*g, distance(g.pos?, friend)))));
+    }
+    // Unknown frame inside a dungeon: no way to check physics.
+    if frame == Frame::Unknown {
+        return Err(Blocked::Unlocated);
+    }
+    // Another map: the world map position.
+    let spot = friend_map_position(snap, target).ok_or(Blocked::Unlocated)?;
+    if region_of(map) != LANDS_BETWEEN {
+        return Err(Blocked::RealmOfShadowMap);
+    }
+    let grid = grid_from_map(spot);
+    let we_are_outside = is_open_world(map);
+    nearest(
+        GRACES
+            .iter()
+            .filter(|g| g.region == LANDS_BETWEEN && g.map != map)
+            // They are not in our frame, so not in the open world if we are.
+            .filter(|g| !(we_are_outside && is_open_world(g.map)))
+            .map(|g| (*g, distance2(map_from_grid(g.world[0], g.world[2]), map_from_grid(grid[0], grid[1])))),
+    )
+}
+
+/// Whether the local player stands at `grace` (after a warp). Graces whose
+/// position in their own map is unknown count as reached once we are in that map.
 pub fn at_grace(local: &Player, grace: &Grace) -> bool {
-    local.map_id == Some(grace.map) && local.block_position.is_some_and(|p| distance(p, grace.pos) <= ARRIVAL_RADIUS)
+    local.map_id == Some(grace.map)
+        && match grace.pos {
+            Some(pos) => local.block_position.is_some_and(|p| distance(p, pos) <= ARRIVAL_RADIUS),
+            None => true,
+        }
 }
 
 /// Landing spot: beside the friend, on the side the local player is on.
@@ -181,7 +308,12 @@ mod tests {
     }
 
     fn snap(local: Player, others: Vec<Player>) -> Snapshot {
-        Snapshot { local: Some(local), others, camera: None, problem: None }
+        Snapshot { local: Some(local), others, camera: None, map: None, problem: None }
+    }
+
+    fn with_map(mut s: Snapshot, local: [f32; 2], remotes: Vec<[f32; 2]>) -> Snapshot {
+        s.map = Some(WorldMap { local: Some(local), remote_pages: vec![], remotes, zoom_step: None });
+        s
     }
 
     const MAP: u32 = 0x3C2C_2400;
@@ -212,19 +344,10 @@ mod tests {
     }
 
     #[test]
-    fn neighbouring_open_world_tile_is_allowed() {
-        // m60_44_36_00 vs m60_45_36_00: same region, next tile, 156 m away.
-        let friend = player(2, chr_type::WHITE_PHANTOM, 0x3C2D_2400, [156.0, 0.0, 0.0], 800);
-        let s = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 900), vec![friend.clone()]);
-        assert_eq!(check(&s, &friend, None, Instant::now()), Ok(()));
-    }
-
-    #[test]
     fn too_far_and_unreadable_maps_block() {
         let friend = player(2, chr_type::WHITE_PHANTOM, MAP, [MAX_DISTANCE + 10.0, 0.0, 0.0], 800);
         let s = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 900), vec![friend.clone()]);
         assert_eq!(check(&s, &friend, None, Instant::now()), Err(Blocked::TooFar(MAX_DISTANCE as u32 + 10)));
-        // Our own map unreadable: refuse.
         let friend = player(2, chr_type::WHITE_PHANTOM, MAP, [10.0, 0.0, 0.0], 800);
         let s = snap(player(1, chr_type::LOCAL, 0xFFFF_FFFF, [0.0; 3], 900), vec![friend.clone()]);
         assert_eq!(check(&s, &friend, None, Instant::now()), Err(Blocked::MapUnknown));
@@ -242,17 +365,42 @@ mod tests {
     }
 
     #[test]
+    fn map_decides_the_frame() {
+        // Physics puts the friend 10 m east and 20 m north: map (+10, -20).
+        let friend = player(2, chr_type::LOCAL, 0xFFFF_FFFF, [10.0, 0.0, 20.0], 800);
+        let base = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 900), vec![friend.clone()]);
+        let s = with_map(base.clone(), [1000.0, 1000.0], vec![[1010.0, 980.0]]);
+        assert_eq!(frame_of(&s, &friend), Frame::Same);
+        assert_eq!(check(&s, &friend, None, Instant::now()), Ok(()));
+        // The map shows them 2 km away: their physics is not in our frame.
+        let s = with_map(base.clone(), [1000.0, 1000.0], vec![[3000.0, 1000.0]]);
+        assert_eq!(frame_of(&s, &friend), Frame::Other);
+        assert_eq!(check(&s, &friend, None, Instant::now()), Err(Blocked::OtherArea));
+        assert_eq!(friend_map_position(&s, &friend), Some([3000.0, 1000.0]));
+        // No remote players on the map: fall back to physics.
+        let s = with_map(base, [1000.0, 1000.0], vec![]);
+        assert_eq!(frame_of(&s, &friend), Frame::Unknown);
+        assert_eq!(check(&s, &friend, None, Instant::now()), Ok(()));
+    }
+
+    #[test]
+    fn ambiguous_map_entries_are_not_guessed() {
+        let a = player(2, chr_type::LOCAL, 0xFFFF_FFFF, [10.0, 0.0, 0.0], 800);
+        let b = player(3, chr_type::LOCAL, 0xFFFF_FFFF, [-10.0, 0.0, 0.0], 800);
+        let s = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 900), vec![a.clone(), b]);
+        let s = with_map(s, [1000.0, 1000.0], vec![[3000.0, 1000.0], [5000.0, 1000.0]]);
+        assert_eq!(friend_map_position(&s, &a), None);
+        assert_eq!(unclaimed_remotes(&s).len(), 2);
+    }
+
+    #[test]
     fn map_names_use_the_game_notation() {
         assert_eq!(map_name(0x3C2A_2400), "m60_42_36_00");
         assert_eq!(map_name(0x0A00_0000), "m10_00_00_00");
     }
 
     #[test]
-    fn other_region_and_being_down_block() {
-        // Open world (m60) vs Stormveil (m10).
-        let friend = player(2, chr_type::WHITE_PHANTOM, 0x0A00_0000, [10.0, 0.0, 0.0], 800);
-        let s = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 900), vec![friend.clone()]);
-        assert_eq!(check(&s, &friend, None, Instant::now()), Err(Blocked::OtherRegion { you: MAP, them: 0x0A00_0000 }));
+    fn being_down_blocks() {
         let friend = player(2, chr_type::WHITE_PHANTOM, MAP, [10.0, 0.0, 0.0], 800);
         let s = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 0), vec![friend.clone()]);
         assert_eq!(check(&s, &friend, None, Instant::now()), Err(Blocked::YouAreDown));
@@ -271,14 +419,12 @@ mod tests {
     fn destination_is_beside_the_friend_on_our_side() {
         let d = destination([0.0, 0.0, 0.0], [10.0, 5.0, 0.0]);
         assert!((d[0] - (10.0 - SIDE_OFFSET)).abs() < 1e-4 && (d[1] - 5.5).abs() < 1e-4 && d[2].abs() < 1e-4, "{d:?}");
-        // Standing on the same spot: any side, still at the right distance.
         let d = destination([3.0, 0.0, 3.0], [3.0, 0.0, 3.0]);
         assert!(((d[0] - 3.0).powi(2) + (d[2] - 3.0).powi(2)).sqrt() - SIDE_OFFSET < 1e-4);
     }
 
     #[test]
     fn world_position_uses_the_tile_grid() {
-        // Grace 61443500: m60_44_35_00, block (-38.24, 74.57, 47.26).
         let w = world_position(0x3C2C_2300, [-38.24, 74.57, 47.26]).unwrap();
         assert!((w[0] - (44.0 * 256.0 - 38.24)).abs() < 1e-3 && (w[2] - (35.0 * 256.0 + 47.26)).abs() < 1e-3, "{w:?}");
         assert_eq!(world_position(0x0A00_0000, [0.0; 3]), None, "legacy dungeon");
@@ -302,14 +448,49 @@ mod tests {
     }
 
     #[test]
-    fn far_plan_needs_the_open_world_and_our_block_position() {
-        let friend = player(2, chr_type::LOCAL, 0xFFFF_FFFF, [3000.0, 0.0, 0.0], 800);
-        let mut you = player(1, chr_type::LOCAL, 0x0A00_0000, [0.0; 3], 900);
+    fn friend_in_a_dungeon_gets_a_dungeon_grace() {
+        // We stand in the open world at m60_42_36; the map shows the friend at
+        // the Stormveil grace 100000 (m10_00), which is not in our frame.
+        let mut you = player(1, chr_type::LOCAL, 0x3C2A_2400, [0.0; 3], 900);
         you.block_position = Some([0.0; 3]);
+        let here_grid = world_position(0x3C2A_2400, [0.0; 3]).unwrap();
+        let stormveil = GRACES.iter().find(|g| g.row == 100000).unwrap();
+        let friend = player(2, chr_type::LOCAL, 0xFFFF_FFFF, [5.0, 0.0, 5.0], 800); // garbage physics
         let s = snap(you, vec![friend.clone()]);
-        assert_eq!(plan_far(&s, &friend, None, Instant::now()), Err(Blocked::NotOpenWorld));
-        let s = snap(player(1, chr_type::LOCAL, MAP, [0.0; 3], 900), vec![friend.clone()]);
-        assert_eq!(plan_far(&s, &friend, None, Instant::now()), Err(Blocked::MapUnknown));
+        let s = with_map(s, map_from_grid(here_grid[0], here_grid[2]), vec![map_from_grid(stormveil.world[0], stormveil.world[2])]);
+        assert_eq!(check(&s, &friend, None, Instant::now()), Err(Blocked::OtherArea));
+        let plan = plan_far(&s, &friend, None, Instant::now()).unwrap();
+        assert_eq!(area(plan.grace.map), 10, "{plan:?}");
+        assert!(plan.grace_to_friend < 1.0, "{plan:?}");
+    }
+
+    #[test]
+    fn far_plan_from_inside_a_dungeon_to_the_open_world() {
+        // We are in Stormveil (m10_00); the friend is out at grace 61423600 (m60_42_36).
+        let stormveil = GRACES.iter().find(|g| g.row == 100000).unwrap();
+        let target = GRACES.iter().find(|g| g.row == 61423600).unwrap();
+        let mut you = player(1, chr_type::LOCAL, stormveil.map, [0.0; 3], 900);
+        you.block_position = stormveil.pos;
+        let friend = player(2, chr_type::LOCAL, 0xFFFF_FFFF, [1.0, 0.0, 1.0], 800);
+        let s = snap(you, vec![friend.clone()]);
+        let s = with_map(s, map_from_grid(stormveil.world[0], stormveil.world[2]), vec![map_from_grid(target.world[0], target.world[2])]);
+        let plan = plan_far(&s, &friend, None, Instant::now()).unwrap();
+        assert_eq!(plan.grace.row, 61423600, "{plan:?}");
+    }
+
+    #[test]
+    fn far_plan_inside_the_same_dungeon_uses_its_graces() {
+        let g0 = GRACES.iter().find(|g| g.row == 100000).unwrap();
+        let g5 = GRACES.iter().find(|g| g.row == 100005).unwrap();
+        let mut you = player(1, chr_type::LOCAL, g0.map, [0.0; 3], 900);
+        you.block_position = g0.pos;
+        let rel: Vec3 = std::array::from_fn(|i| g5.pos.unwrap()[i] - g0.pos.unwrap()[i]);
+        let friend = player(2, chr_type::LOCAL, 0xFFFF_FFFF, rel, 800);
+        let s = snap(you, vec![friend.clone()]);
+        let p = predicted_map(&with_map(s.clone(), [3000.0, 6000.0], vec![]), &friend).unwrap();
+        let s = with_map(s, [3000.0, 6000.0], vec![p]);
+        let plan = plan_far(&s, &friend, None, Instant::now()).unwrap();
+        assert_eq!(plan.grace.row, 100005, "{plan:?}");
     }
 
     #[test]
@@ -320,11 +501,18 @@ mod tests {
         assert!(at_grace(&you, g));
         you.block_position = Some([60.0, 74.0, 45.0]);
         assert!(!at_grace(&you, g));
+        // A grace known only by its map: being in that map is enough.
+        let icon_only = GRACES.iter().find(|g| g.pos.is_none()).unwrap();
+        let you = player(1, chr_type::LOCAL, icon_only.map, [0.0; 3], 900);
+        assert!(at_grace(&you, icon_only));
     }
 
     #[test]
-    fn grace_table_is_open_world_only() {
-        assert!(GRACES.len() > 200);
-        assert!(GRACES.iter().all(|g| OPEN_WORLD.contains(&region(g.map)) && g.map & 0xFF == 0));
+    fn grace_table_covers_every_region() {
+        assert!(GRACES.len() > 400);
+        for a in [10, 11, 12, 13, 15, 16, 30, 31, 32, 34, 35, 39, 60, 61] {
+            assert!(GRACES.iter().any(|g| area(g.map) == a), "no grace in m{a}");
+        }
+        assert!(GRACES.iter().all(|g| OPEN_WORLD.contains(&g.region)));
     }
 }

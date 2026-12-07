@@ -15,6 +15,8 @@ const EDGE_MARGIN: f32 = 56.0;
 pub struct Calibration {
     /// Also mark the local player, to check that markers line up.
     pub mark_self: bool,
+    /// Also highlight the local player on the world map.
+    pub mark_self_on_map: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -11,7 +11,8 @@ use crate::game::{self, Discovered, Snapshot, chr_type};
 use crate::guide;
 use crate::paths::Paths;
 use crate::settings::{
-    self, Corner, HOTKEYS, Indicators, LoadOutcome, MAX_RANGE_M, PartyHud, SettingsStore, Teleport as TeleportSettings, UI_SCALE_RANGE, Units,
+    self, Corner, HOTKEYS, Indicators, LoadOutcome, MAP_MARKER_SIZE, MAX_RANGE_M, PartyHud, SettingsStore, Teleport as TeleportSettings, UI_SCALE_RANGE,
+    Units, WorldMapMarkers,
 };
 
 pub fn party(ui: &Ui, cfg: &mut PartyHud, snap: &Snapshot, ind: &Indicators) {
@@ -77,7 +78,7 @@ pub fn teleport(
     widgets::colored_wrapped(
         ui,
         widgets::ACCENT,
-        "Moves you next to a friend. Up to 350 m away you are moved straight there. Farther away (you in the open world), you warp to the Site of Grace nearest them, with a loading screen, and are then moved next to them.",
+        "Moves you next to a friend, wherever they are. Up to 350 m away in the same area you are moved straight there. Farther away, or in another area (a dungeon, cave, catacomb, the underground), you warp to the Site of Grace nearest them, with a loading screen, and are then moved next to them.",
     );
     ui.spacing();
     ui.checkbox("Ask before teleporting", &mut cfg.confirm);
@@ -99,7 +100,7 @@ pub fn teleport(
                 }
                 // Near move, or else the far route through a Site of Grace.
                 let (allowed, far) = match check(snap, p, last, now) {
-                    Err(Blocked::TooFar(_)) => match plan_far(snap, p, last, now) {
+                    Err(Blocked::TooFar(_) | Blocked::OtherArea) => match plan_far(snap, p, last, now) {
                         Ok(plan) => (Ok(()), Some(plan)),
                         Err(why) => (Err(why), None),
                     },
@@ -107,7 +108,8 @@ pub fn teleport(
                 };
                 if let Some(plan) = far {
                     ui.text_disabled(format!(
-                        "  via the Site of Grace nearest them ({} from them)",
+                        "  via the Site of Grace nearest them ({}, {} from them)",
+                        crate::teleport::map_name(plan.grace.map),
                         indicators::format_distance(plan.grace_to_friend, ind)
                     ));
                 }
@@ -142,7 +144,15 @@ pub fn teleport(
     action
 }
 
-pub fn indicators(ui: &Ui, ind: &mut Indicators, snap: &Snapshot, found: &Discovered, cal: &mut Calibration) {
+pub fn indicators(
+    ui: &Ui,
+    ind: &mut Indicators,
+    map: &mut WorldMapMarkers,
+    snap: &Snapshot,
+    found: &Discovered,
+    cal: &mut Calibration,
+    view: Option<game::worldmap::MapView>,
+) {
     ui.checkbox("Show friend markers", &mut ind.enabled);
     widgets::help(ui, "Shows a marker over each party member with their distance. Turn it off to hide all markers and arrows.");
 
@@ -181,12 +191,34 @@ pub fn indicators(ui: &Ui, ind: &mut Indicators, snap: &Snapshot, found: &Discov
     ui.text_disabled("Seamless Co-op's own overhead names (overhead_player_display in ersc_settings.ini) are separate from these markers.");
 
     ui.spacing();
+    ui.separator();
+    ui.text("World map");
+    ui.checkbox("Highlight friends on the world map", &mut map.enabled);
+    widgets::help(
+        ui,
+        "While the world map is open, each party member gets a pulsing ring with their name and distance, so you can spot them at a glance. \
+         A friend outside the part of the map you are looking at gets an arrow at the map's edge pointing to them. Works in every area, dungeons included.",
+    );
+    ui.disabled(!map.enabled, || {
+        ui.color_edit4("Highlight color", &mut map.color);
+        widgets::help(ui, "Color of the rings, names and arrows on the world map.");
+        ui.checkbox("Names and distance##map", &mut map.show_names);
+        widgets::help(ui, "Show each friend's name and how far they are from you next to their ring.");
+        ui.checkbox("Arrows at the map edge", &mut map.edge_arrows);
+        widgets::help(ui, "Point to friends who are outside the visible part of the map.");
+        ui.checkbox("Pulse", &mut map.pulse);
+        widgets::help(ui, "An animated ring that grows out of each highlight, to catch the eye.");
+        ui.slider_config("Highlight size", MAP_MARKER_SIZE.0, MAP_MARKER_SIZE.1).display_format("%.1fx").build(&mut map.size);
+        widgets::help(ui, "Size of the rings and arrows. Ctrl+click the slider to type a value.");
+    });
+
+    ui.spacing();
     if ui.collapsing_header("Diagnostics", TreeNodeFlags::empty()) {
-        diagnostics(ui, snap, found, cal, ind);
+        diagnostics(ui, snap, found, cal, ind, view);
     }
 }
 
-fn diagnostics(ui: &Ui, snap: &Snapshot, found: &Discovered, cal: &mut Calibration, ind: &Indicators) {
+fn diagnostics(ui: &Ui, snap: &Snapshot, found: &Discovered, cal: &mut Calibration, ind: &Indicators, view: Option<game::worldmap::MapView>) {
     let yes_no = |b: bool| if b { "yes" } else { "no" };
     if let Some(e) = game::resolve_error() {
         widgets::colored_wrapped(ui, ERROR, &format!("Game data unavailable: {e}"));
@@ -228,9 +260,41 @@ fn diagnostics(ui: &Ui, snap: &Snapshot, found: &Discovered, cal: &mut Calibrati
         found.player_game_data.map_or("-".to_owned(), |o| format!("+{o:#x}"))
     ));
 
+    match &snap.map {
+        Some(m) => {
+            ui.text(format!(
+                "World map: you at {}, {} other player(s) on it",
+                m.local.map_or("?".to_owned(), |p| format!("({:.0}, {:.0})", p[0], p[1])),
+                m.remotes.len()
+            ));
+            for (p, (page, shown)) in m.remotes.iter().zip(&m.remote_pages) {
+                ui.text_disabled(format!("    player on the map at ({:.0}, {:.0}), page {page}{}", p[0], p[1], if *shown { ", shown" } else { "" }));
+            }
+            for f in &snap.others {
+                let frame = match crate::teleport::frame_of(snap, f) {
+                    crate::teleport::Frame::Same => "same area",
+                    crate::teleport::Frame::Other => "another area",
+                    crate::teleport::Frame::Unknown => "not checked",
+                };
+                let at = crate::teleport::friend_map_position(snap, f).map_or("?".to_owned(), |p| format!("({:.0}, {:.0})", p[0], p[1]));
+                ui.text_disabled(format!("    {}: {frame}, on the map at {at}", f.name));
+            }
+        },
+        None => ui.text("World map: data not found"),
+    }
+    match view {
+        Some(v) => ui.text_disabled(format!(
+            "Map screen open: center ({:.0}, {:.0}), {:.3} px per m",
+            v.center[0], v.center[1], v.px_per_unit
+        )),
+        None => ui.text_disabled("Map screen: closed"),
+    }
+
     ui.spacing();
     ui.checkbox("Mark my own character", &mut cal.mark_self);
     widgets::help(ui, "Puts a marker above your own character, to check that markers line up. It should float just above your head. Not saved.");
+    ui.checkbox("Mark me on the world map", &mut cal.mark_self_on_map);
+    widgets::help(ui, "Also highlights your own position on the world map, to check that the highlights line up with the game's map. Not saved.");
     ui.text_disabled(format!("Game data loaded: {}", yes_no(game::resolved().is_some())));
 
     ui.spacing();

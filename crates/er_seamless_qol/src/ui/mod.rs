@@ -15,6 +15,7 @@ use crate::paths::Paths;
 use crate::settings::{self, Corner, SettingsStore};
 
 mod indicators;
+mod map_markers;
 mod party_hud;
 mod tabs;
 mod walkthrough;
@@ -71,6 +72,11 @@ pub struct Overlay {
     /// Result of the loader's update check, read once at startup.
     update_status: Option<String>,
     started: Instant,
+    /// The world map's view in the last frame, while the map is open.
+    map_view: Option<game::worldmap::MapView>,
+    /// Remote players on the world map at the last log line (count, pages).
+    logged_remotes: Option<Vec<(i32, bool)>>,
+    logged_view_open: bool,
 }
 
 impl Overlay {
@@ -96,6 +102,9 @@ impl Overlay {
             hop: None,
             update_status,
             started: Instant::now(),
+            map_view: None,
+            logged_remotes: None,
+            logged_view_open: false,
         }
     }
 
@@ -113,8 +122,14 @@ impl Overlay {
         let now = Instant::now();
         match check(&self.snapshot, &target, self.last_teleport, now) {
             Ok(()) => self.move_next_to(&target, now),
-            Err(Blocked::TooFar(m)) => match plan_far(&self.snapshot, &target, self.last_teleport, now) {
-                Ok(plan) => self.start_far(&target, plan, m, now),
+            Err(far @ (Blocked::TooFar(_) | Blocked::OtherArea)) => match plan_far(&self.snapshot, &target, self.last_teleport, now) {
+                Ok(plan) => {
+                    let how = match far {
+                        Blocked::TooFar(m) => format!("{m} m away"),
+                        _ => "in another area".to_owned(),
+                    };
+                    self.start_far(&target, plan, &how, now);
+                },
                 Err(why) => {
                     info!("teleport to {}: far teleport refused: {}", target.name, why.reason());
                     self.set_status(why.reason());
@@ -147,10 +162,10 @@ impl Overlay {
     }
 
     /// Far teleport, step 1: the game's grace warp to the grace nearest `target`.
-    fn start_far(&mut self, target: &game::Player, plan: crate::teleport::FarPlan, meters: u32, now: Instant) {
+    fn start_far(&mut self, target: &game::Player, plan: crate::teleport::FarPlan, how: &str, now: Instant) {
         let g = plan.grace;
         info!(
-            "teleport to {}: {meters} m away, warping to grace {} (entity {}, {}), {:.0} m from them",
+            "teleport to {}: {how}, warping to grace {} (entity {}, {}), {:.0} m from them",
             target.name,
             g.row,
             g.entity,
@@ -207,6 +222,27 @@ impl Overlay {
         }
     }
 
+    /// Log when the set of remote players on the world map changes, with
+    /// what the mod makes of each friend: a record for checking in game.
+    fn log_map_changes(&mut self) {
+        let Some(map) = self.snapshot.map.as_ref() else { return };
+        if self.logged_remotes.as_ref() == Some(&map.remote_pages) {
+            return;
+        }
+        self.logged_remotes = Some(map.remote_pages.clone());
+        let fmt = |p: [f32; 2]| format!("({:.0}, {:.0})", p[0], p[1]);
+        let remotes: Vec<String> = map.remotes.iter().zip(&map.remote_pages).map(|(p, (page, shown))| format!("{} page {page}{}", fmt(*p), if *shown { " shown" } else { "" })).collect();
+        info!("world map: you at {}, remote players: [{}]", map.local.map_or("?".to_owned(), fmt), remotes.join(", "));
+        for f in &self.snapshot.others {
+            info!(
+                "world map:   {}: {:?}, physics puts them at {}",
+                f.name,
+                crate::teleport::frame_of(&self.snapshot, f),
+                crate::teleport::predicted_map(&self.snapshot, f).map_or("?".to_owned(), fmt)
+            );
+        }
+    }
+
     fn hotkey(&self) -> Key {
         settings::parse_hotkey(&self.store.current.general.menu_hotkey).unwrap_or(Key::F8)
     }
@@ -258,12 +294,29 @@ impl Overlay {
 
         // Read game state when a feature needs it, or for the menu.
         let cfg = &self.store.current;
-        if cfg.indicators.enabled || cfg.party_hud.enabled || self.menu_open || self.hop.is_some() {
+        if cfg.indicators.enabled || cfg.party_hud.enabled || cfg.world_map.enabled || self.menu_open || self.hop.is_some() {
             self.snapshot = self.tracker.snapshot();
         }
         self.update_hop();
+        self.log_map_changes();
         let cfg = &self.store.current;
-        indicators::draw(ui, &self.snapshot, &cfg.indicators, self.calibration);
+        let map_view = if cfg.world_map.enabled { game::resolved().and_then(|r| game::worldmap::view(r, ui.io().display_size)) } else { None };
+        self.map_view = map_view;
+        if map_view.is_some() != self.logged_view_open {
+            self.logged_view_open = map_view.is_some();
+            match map_view {
+                Some(v) => info!("world map open: center ({:.0}, {:.0}), {:.3} px per m", v.center[0], v.center[1], v.px_per_unit),
+                None => info!("world map closed"),
+            }
+        }
+        match map_view {
+            // The world map is open: highlight friends on it, and hide the 3D markers.
+            Some(view) => {
+                let t = self.started.elapsed().as_secs_f32();
+                map_markers::draw(ui, &self.snapshot, &cfg.world_map, &cfg.indicators, &view, self.calibration.mark_self_on_map, t);
+            },
+            None => indicators::draw(ui, &self.snapshot, &cfg.indicators, self.calibration),
+        }
         let hint_shares_corner = cfg.general.show_corner_hud && !self.menu_open && cfg.general.corner == cfg.party_hud.corner;
         party_hud::draw(ui, &self.snapshot, &cfg.party_hud, &cfg.indicators, hint_shares_corner);
 
@@ -349,7 +402,8 @@ impl Overlay {
                             tabs::teleport(ui, &self.snapshot, &mut cfg.teleport, &cfg.indicators, self.teleport_pending, self.last_teleport, busy);
                     }
                     if let Some(_tab) = ui.tab_item("Indicators") {
-                        tabs::indicators(ui, &mut self.store.current.indicators, &self.snapshot, &self.tracker.discovered, &mut self.calibration);
+                        let cfg = &mut self.store.current;
+                        tabs::indicators(ui, &mut cfg.indicators, &mut cfg.world_map, &self.snapshot, &self.tracker.discovered, &mut self.calibration, self.map_view);
                     }
                     if let Some(_tab) = ui.tab_item("Settings")
                         && let Some(msg) = tabs::settings(ui, &mut self.store, &self.paths, self.update_status.as_deref())

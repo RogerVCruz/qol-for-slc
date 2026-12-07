@@ -53,8 +53,33 @@ pub struct Settings {
     pub indicators: Indicators,
     pub party_hud: PartyHud,
     pub teleport: Teleport,
+    pub world_map: WorldMapMarkers,
     pub updates: Updates,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldMapMarkers {
+    /// Highlight party members on the world map screen.
+    pub enabled: bool,
+    /// RGBA, each 0.0..=1.0.
+    pub color: [f32; 4],
+    pub show_names: bool,
+    /// Arrows at the edge of the map for friends outside the visible part.
+    pub edge_arrows: bool,
+    /// Animated ring that grows out of each highlight.
+    pub pulse: bool,
+    /// Size multiplier of the highlight.
+    pub size: f32,
+}
+
+impl Default for WorldMapMarkers {
+    fn default() -> Self {
+        Self { enabled: true, color: [1.0, 0.55, 0.1, 1.0], show_names: true, edge_arrows: true, pulse: true, size: 1.0 }
+    }
+}
+
+pub const MAP_MARKER_SIZE: (f32, f32) = (0.5, 3.0);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -227,6 +252,11 @@ impl Settings {
         let i = &mut self.indicators;
         i.max_range_m = clamp_finite(i.max_range_m, MAX_RANGE_M, Indicators::default().max_range_m);
         for c in &mut i.color {
+            *c = clamp_finite(*c, (0.0, 1.0), 1.0);
+        }
+        let m = &mut self.world_map;
+        m.size = clamp_finite(m.size, MAP_MARKER_SIZE, 1.0);
+        for c in &mut m.color {
             *c = clamp_finite(*c, (0.0, 1.0), 1.0);
         }
         notes
@@ -409,6 +439,7 @@ mod tests {
         assert_eq!(s.party_hud.corner, Corner::TopRight);
         assert!(s.teleport.confirm);
         assert!(s.updates.check_at_startup);
+        assert_eq!(s.world_map, WorldMapMarkers::default());
     }
 
     #[test]
